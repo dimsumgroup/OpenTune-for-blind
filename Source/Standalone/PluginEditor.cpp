@@ -4462,6 +4462,9 @@ void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& 
 {
     using namespace KeyboardTuningCommands;
     ids.add(openNotes, importVocal, playPause, nextNote, previousNote, compareNote);
+    ids.add(trackpadPitch);
+    for (size_t i = 0; i < noteAdjustments.size(); ++i)
+        ids.add(firstNoteAdjustment + static_cast<int>(i));
     for (int id = backFive; id <= resetTrackVolume; ++id)
         ids.add(id);
     for (int track = 0; track < MaxTracks; ++track)
@@ -4471,7 +4474,12 @@ void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& 
 void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::ApplicationCommandInfo& info)
 {
     using namespace KeyboardTuningCommands;
-    if (const char* name = navigationName(id))
+    const auto* adjustment = adjustmentForCommand(id);
+    if (adjustment)
+        info.shortName = LOC_RAW(adjustment->name);
+    else if (id == trackpadPitch)
+        info.shortName = LOC_RAW("Tune selected note with trackpad");
+    else if (const char* name = navigationName(id))
         info.shortName = LOC_RAW(name);
     else if (const char* name = trackMixName(id)) {
         info.shortName = LOC_RAW(name);
@@ -4498,7 +4506,8 @@ void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::Appl
         info.shortName = Loc::format(LOC(kTrackTarget), juce::String(track + 1));
         info.setTicked(getStandaloneActiveTrack(processorRef_) == track);
     }
-    info.setActive(!externalEditActive_ && !projectOperationBusy_);
+    info.setActive(!externalEditActive_ && !projectOperationBusy_
+                   && (!adjustment || adjustment->parameter != NoteParameter::Drift || pianoRoll_.isOpenDyne()));
     const auto key = shortcut(id);
     if (key.isValid())
         info.addDefaultKeypress(key.getKeyCode(), key.getModifiers());
@@ -4512,16 +4521,26 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
     const auto id = invocation.commandID;
     if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive() && !dismissOnboarding())
         return false;
+    const auto* adjustment = adjustmentForCommand(id);
     if (id == openNotes)
         openNotesForKeyboard(true);
-    else if (id == nextNote || id == previousNote || id == compareNote) {
+    else if (id == nextNote || id == previousNote || id == compareNote || id == trackpadPitch || adjustment) {
         enableKeyboardTuning();
         if (isWorkspaceView_ || !pianoRoll_.editedContentKey().isValid()) {
+            if (adjustment || id == trackpadPitch) {
+                a11y::announce(*this, LOC_RAW("Open the vocal clip and select one note"));
+                return true;
+            }
             if (!openNotesForKeyboard(false))
                 return true;
         }
         pianoRoll_.grabKeyboardFocus();
-        if (id == compareNote)
+        if (adjustment) {
+            if (adjustment->parameter != NoteParameter::Drift || pianoRoll_.isOpenDyne())
+                pianoRoll_.useAccessibleNoteControl(adjustment->action, adjustment->parameter);
+        } else if (id == trackpadPitch)
+            pianoRoll_.startTrackpadPitch();
+        else if (id == compareNote)
             pianoRoll_.compareSelectedNote();
         else
             pianoRoll_.useAccessibleNoteControl(id == nextNote ? NoteControl::Next : NoteControl::Previous,

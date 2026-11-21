@@ -1,6 +1,7 @@
 #include "Standalone/UI/PianoRoll/PianoRollTimeMap.h"
 #include "Standalone/UI/PianoRoll/PianoRollToolHandler.h"
 #include "ContentEditCommandsStub.h"
+#include "Standalone/KeyboardTuningCommands.h"
 #include <cmath>
 #include <cstdio>
 
@@ -164,6 +165,55 @@ int main()
     check(close(snapshot->notes.front().pitchOffset, offset - 0.01), "OpenTune lowers by one cent");
     use(NoteControl::Increase);
     check(close(snapshot->notes.front().pitchOffset, offset), "OpenTune raises by one cent");
+    // Exercise the exact Notes letter bindings and their corresponding File menu commands.
+    namespace keys = KeyboardTuningCommands;
+    const auto defaults = KeyShortcutConfig::KeyShortcutSettings::getDefault();
+    for (size_t i = 0; i < keys::noteAdjustments.size(); ++i) {
+        const auto& edit = keys::noteAdjustments[i];
+        const juce::ModifierKeys mods(edit.shift ? juce::ModifierKeys::shiftModifier : 0);
+        const juce::KeyPress key(edit.key, mods, 0);
+        check(keys::adjustmentForCommand(keys::firstNoteAdjustment + static_cast<int>(i)) == &edit
+              && keys::adjustmentForKey(key) == &edit, "menu and Notes key agree");
+        for (const auto scope : { KeyShortcutConfig::kPianoRollOpenTuneScope, KeyShortcutConfig::kPianoRollOpenDyneScope })
+            check(KeyShortcutConfig::findShortcutForBinding(defaults, { edit.key, mods }, scope)
+                  == KeyShortcutConfig::ShortcutId::Count, "local editing key is available");
+        check(!keys::adjustmentForKey({edit.key, juce::ModifierKeys::commandModifier, 0}), "command keys pass through");
+    }
+
+    const auto press = [&](int key, bool shift) {
+        const auto* edit = keys::adjustmentForKey({ key, shift ? juce::ModifierKeys::shiftModifier : 0, 0 });
+        if (edit) use(edit->action, edit->parameter);
+    };
+    for (const auto mode : { AudioEditingScheme::Scheme::CorrectedF0Primary, AudioEditingScheme::Scheme::NotesPrimary }) {
+        scheme = mode;
+        snapshot->notes = {later, earlier};
+        handler.selectAccessibleNote(1);
+        press('U', false);
+        check(close(snapshot->notes[1].startTime, 0.29) && close(snapshot->notes[1].endTime, 0.7), "U moves start only");
+        press('O', false);
+        press('U', true);
+        check(close(snapshot->notes[1].startTime, 0.3) && close(snapshot->notes[1].endTime, 0.69), "Shift U moves end only");
+        press('O', true);
+        check(close(snapshot->notes[1].endTime, 0.7) && state.noteSelection.selectedIndices == std::vector<int>{1},
+              "Shift O restores end and keeps selection");
+    }
+    press('K', true);
+    check(close(snapshot->notes[1].pitchDriftScale, earlier.pitchDriftScale - 0.01), "Shift K reduces drift");
+    press('L', true);
+    check(close(snapshot->notes[1].pitchDriftScale, earlier.pitchDriftScale), "Shift L restores drift");
+    snapshot->notes[1].startTime = 0;
+    const int beforeLimit = commits;
+    press('U', false);
+    check(event == Event::NoteBoundaryLimit && commits == beforeLimit, "boundary limit leaves undo unchanged");
+    snapshot->notes[1].startTime = snapshot->notes[1].endTime - 0.02;
+    press('U', true);
+    check(event == Event::NoteBoundaryLimit && commits == beforeLimit, "minimum duration is reported without a commit");
+    snapshot->notes = { later, earlier };
+    snapshot->notes[0].startTime = earlier.endTime;
+    press('O', true);
+    check(close(snapshot->notes[1].endTime, 0.71) && close(snapshot->notes[0].startTime, 0.71)
+          && state.noteSelection.selectedIndices == std::vector<int>{1},
+          "neighbour yields at the shared boundary, selected note stays focused");
     if (!failures) std::puts("Accessible note controls passed");
     return failures ? 1 : 0;
 }

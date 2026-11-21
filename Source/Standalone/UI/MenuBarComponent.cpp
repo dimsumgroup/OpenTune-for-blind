@@ -112,6 +112,16 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::compareNote,
                                         LOC_RAW("Compare original and tuned note"));
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::playPause, LOC(kPlayPause));
+                    juce::PopupMenu noteEditing;
+                    noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::trackpadPitch);
+                    for (size_t i = 0; i < KeyboardTuningCommands::noteAdjustments.size(); ++i) {
+                        const auto& edit = KeyboardTuningCommands::noteAdjustments[i];
+                        const juce::KeyPress key(edit.key, edit.shift ? juce::ModifierKeys::shiftModifier : 0, 0);
+                        noteEditing.addCommandItem(standaloneKeyboardCommands,
+                            KeyboardTuningCommands::firstNoteAdjustment + static_cast<int>(i),
+                            LOC_RAW(edit.name) + " (" + key.getTextDescription() + ")");
+                    }
+                    menu.addSubMenu(LOC_RAW("Adjust selected note"), noteEditing);
                     juce::PopupMenu navigation;
                     for (int id = KeyboardTuningCommands::backFive; id <= KeyboardTuningCommands::readPosition; ++id)
                         navigation.addCommandItem(standaloneKeyboardCommands, id, LOC_RAW(KeyboardTuningCommands::navigationName(id)));

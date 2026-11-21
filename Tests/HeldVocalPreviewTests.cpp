@@ -1,4 +1,5 @@
 #include "Utils/NoteAudition.h"
+#include "Standalone/TrackpadPitchGesture.h"
 #include <cmath>
 #include <cstdio>
 
@@ -42,6 +43,18 @@ int main()
     // Count zero crossings over half a second, well beyond the 100-ms source.
     if (!measure(1.0f, 500) || !measure(2.0f, 1000) || !measure(0.5f, 250))
         return 1;
+    OpenTune::TrackpadPitchGesture gesture{600};
+    if (gesture.centsAt(600) != 0 || gesture.centsAt(580) != 10 || gesture.centsAt(630) != -15
+        || gesture.centsAt(9000) != -1200 || gesture.centsAt(-9000) != 1200)
+        return 8;
+    gesture.nudgeAt(580, -1);
+    if (gesture.centsAt(580) != 9 || gesture.centsAt(598) != 0)
+        return 9;
+    // A 200-point upward move adds a semitone. Feed the actual gesture into the
+    // audition mixer and count cycles at the resulting pitch on isolated vocals.
+    const float ratio = std::exp2(gesture.centsAt(398) / 1200.0f);
+    if (!measure(ratio, 530))
+        return 10;
     audition.stop();
     audition.beginAudioBlock();
     output.clear();

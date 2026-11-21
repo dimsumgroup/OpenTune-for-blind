@@ -20,6 +20,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "ViewMapper.h"
 #include "ToolIds.h"
+#include "../TrackpadPitchGesture.h"
 #include "UIColors.h"
 #include "Utils/F0Timeline.h"
 #include "Utils/AudioEditingScheme.h"
@@ -492,10 +493,13 @@ public:
     void focusLost(FocusChangeType cause) override;
     bool handleListeningShortcut(const juce::KeyPress&);
     void compareSelectedNote();
-    void finishHeldPitch(bool commit);
+    void startTrackpadPitch();
+    void startPitchPreview(int holdKey);
+    void updatePreviewCents(int cents);
+    void finishPitchPreview(bool commit);
     void tickListeningControls();
 
-    struct HeldPitch {
+    struct PitchPreview {
         ContentKey content;
         uint64_t notesRevision;
         uint64_t pitchRevision;
@@ -504,16 +508,18 @@ public:
         int cents;
         float baseRatio;
         double pressedAtMs;
+        std::optional<TrackpadPitchGesture> trackpad;
     };
     void seekToFocusedNote(const std::vector<Note>& notes, int index);
     std::optional<double> explicitSeekAnchor_;
     bool followingPlayhead_ = false;
     bool awaitingSeekNotes_ = false;
     bool pendingSeekFeedback_ = false;
-    std::optional<HeldPitch> heldPitch_;
+    std::optional<PitchPreview> pitchPreview_;
     std::optional<juce::Range<double>> phraseLoop_;
     bool quietTuning_ = false;
     int listeningToggleKey_ = 0;
+    bool trackpadDragCaptured_ = false;
 #endif
 
     /// Re-read notes from the content store, update the cache, and return the snapshot used.

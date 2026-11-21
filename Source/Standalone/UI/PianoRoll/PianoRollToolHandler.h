@@ -109,6 +109,7 @@ public:
         ArrowHint,          // plain Up/Down: say that Ctrl+Up/Down edits (index unused)
         PositionInfo,       // Shift+I: say where in the song the cursor actions work (index unused)
         RangeSelected,      // Shift+Left/Right: index is the note at the moving end
+        NoteBoundaryLimit,
         NoteResized,        // Ctrl(+Shift)+Left/Right: index is the resized note
         SingleNoteNeeded,   // the action works on one selected note only
         EditFailed          // the edit was not committed (e.g. the notes changed meanwhile)

@@ -1059,9 +1059,11 @@ void PianoRollToolHandler::resizeSelectedNoteByKeyboard(bool startEdge, int dire
     // The same planner as the mouse: minimum length, the neighbour yields down to its own minimum.
     const auto plan = planNoteResizeEdit(beforeNotes, idx, edge, clampedTime, kNoteResizeMinDuration);
     const auto& changed = plan.afterNotes[static_cast<size_t>(idx)];
-    // Limit reached (minimum length, neighbour or clip edge): stay silent, as at list ends.
-    if (changed.startTime == old.startTime && changed.endTime == old.endTime)
+    if (std::abs(changed.startTime - old.startTime) < 1.0e-9
+        && std::abs(changed.endTime - old.endTime) < 1.0e-9) {
+        notifyKeyboardNote(KeyboardNoteEvent::NoteBoundaryLimit, notes, idx);
         return;
+    }
 
     // Same transaction as a mouse resize (revision check, one undo step).
     const auto expectedRevision = ctx_.getNotesRevision ? ctx_.getNotesRevision() : 0;

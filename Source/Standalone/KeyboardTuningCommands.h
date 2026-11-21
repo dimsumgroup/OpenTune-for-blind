@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../Utils/TrackConstants.h"
+#include "UI/ToolIds.h"
+#include <array>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace OpenTune::KeyboardTuningCommands {
@@ -25,8 +27,46 @@ enum : juce::CommandID {
     lowerTrackVolume,
     raiseTrackVolume,
     resetTrackVolume,
-    compareNote
+    compareNote,
+    trackpadPitch,
+    firstNoteAdjustment
 };
+
+struct NoteAdjustment {
+    const char* name;
+    int key;
+    bool shift;
+    NoteParameter parameter;
+    NoteControl action;
+};
+
+// The letter bindings belong to the focused Notes list. Registering them as
+// application-wide shortcuts would take letters away from text fields.
+inline constexpr std::array<NoteAdjustment, 6> noteAdjustments {{
+    { "Move note start earlier by 10 ms", 'U', false, NoteParameter::StartTime, NoteControl::Decrease },
+    { "Move note start later by 10 ms", 'O', false, NoteParameter::StartTime, NoteControl::Increase },
+    { "Move note end earlier by 10 ms", 'U', true, NoteParameter::EndTime, NoteControl::Decrease },
+    { "Move note end later by 10 ms", 'O', true, NoteParameter::EndTime, NoteControl::Increase },
+    { "Reduce pitch drift by 1%", 'K', true, NoteParameter::Drift, NoteControl::Decrease },
+    { "Increase pitch drift by 1%", 'L', true, NoteParameter::Drift, NoteControl::Increase }
+}};
+
+inline const NoteAdjustment* adjustmentForCommand(juce::CommandID id)
+{
+    const int index = id - firstNoteAdjustment;
+    return juce::isPositiveAndBelow(index, static_cast<int>(noteAdjustments.size()))
+        ? &noteAdjustments[static_cast<size_t>(index)] : nullptr;
+}
+
+inline const NoteAdjustment* adjustmentForKey(const juce::KeyPress& key)
+{
+    for (const auto& entry : noteAdjustments) {
+        const juce::ModifierKeys mods(entry.shift ? juce::ModifierKeys::shiftModifier : 0);
+        if (key.getKeyCode() == entry.key && key.getModifiers().withoutMouseButtons() == mods)
+            return &entry;
+    }
+    return nullptr;
+}
 
 inline const char* navigationName(juce::CommandID id)
 {
@@ -60,6 +100,7 @@ inline juce::KeyPress shortcut(juce::CommandID id)
     if (id == openNotes) return {'L', cmd, 0};
     if (id == importVocal) return {'I', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == playPause) return {'P', cmd, 0};
+    if (id == trackpadPitch) return {'T', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == compareNote) return {'P', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == nextNote) return {'N', cmd, 0};
     if (id == previousNote) return {'N', cmd | juce::ModifierKeys::shiftModifier, 0};
