@@ -954,6 +954,8 @@ inline juce::String get(Language lang, const char* key)
         { "Forward 30 seconds", "Forward 30 seconds", "前进 30 秒", "30秒進む", "Вперёд на 30 секунд", "Avanzar 30 segundos" },
         { "Go to time...", "Go to time...", "跳到指定时间…", "指定時間に移動…", "Перейти ко времени…", "Ir al tiempo…" },
         { "Track mix", "Track mix", "轨道混音", "トラックミックス", "Микс дорожки", "Mezcla de pista" },
+        { "Compare original and tuned note", "Compare original and tuned note", "依次试听原唱与修音", "元の音と補正後の音を順に試聴", "Сравнить исходную и обработанную ноту", "Comparar la nota original y la afinada" },
+        { "Note adjustment {0} cents", "Note adjustment {0} cents", "音符调整 {0} 音分", "ノートの調整量 {0} セント", "Сдвиг ноты на {0} центов", "Ajuste de la nota de {0} cents" },
         { "Read track mix", "Read track mix", "朗读轨道混音状态", "トラックミックスの状態を読み上げる", "Прочитать состояние микса", "Leer estado de mezcla" },
         { "Track mute", "Track mute", "轨道静音", "トラックのミュート", "Отключение звука дорожки", "Silenciar pista" },
         { "Track solo", "Track solo", "轨道独奏", "トラックのソロ", "Соло дорожки", "Solo de pista" },

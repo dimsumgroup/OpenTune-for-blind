@@ -4461,7 +4461,7 @@ void OpenTuneAudioProcessorEditor::placementDoubleClicked(int trackId, int place
 void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& ids)
 {
     using namespace KeyboardTuningCommands;
-    ids.add(openNotes, importVocal, playPause, nextNote, previousNote);
+    ids.add(openNotes, importVocal, playPause, nextNote, previousNote, compareNote);
     for (int id = backFive; id <= resetTrackVolume; ++id)
         ids.add(id);
     for (int track = 0; track < MaxTracks; ++track)
@@ -4489,6 +4489,8 @@ void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::Appl
         info.shortName = LOC_RAW("Next note");
     else if (id == previousNote)
         info.shortName = LOC_RAW("Previous note");
+    else if (id == compareNote)
+        info.shortName = LOC_RAW("Compare original and tuned note");
     else if (id == playPause)
         info.shortName = LOC(kPlayPause);
     else if (juce::isPositiveAndBelow(id - firstTrack, MaxTracks)) {
@@ -4512,15 +4514,18 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
         return false;
     if (id == openNotes)
         openNotesForKeyboard(true);
-    else if (id == nextNote || id == previousNote) {
+    else if (id == nextNote || id == previousNote || id == compareNote) {
         enableKeyboardTuning();
         if (isWorkspaceView_ || !pianoRoll_.editedContentKey().isValid()) {
             if (!openNotesForKeyboard(false))
                 return true;
         }
         pianoRoll_.grabKeyboardFocus();
-        pianoRoll_.useAccessibleNoteControl(id == nextNote ? NoteControl::Next : NoteControl::Previous,
-                                            NoteParameter::PitchCent);
+        if (id == compareNote)
+            pianoRoll_.compareSelectedNote();
+        else
+            pianoRoll_.useAccessibleNoteControl(id == nextNote ? NoteControl::Next : NoteControl::Previous,
+                                                NoteParameter::PitchCent);
     } else if (id == importVocal)
         chooseAudioForImport(true);
     else if (id == playPause)

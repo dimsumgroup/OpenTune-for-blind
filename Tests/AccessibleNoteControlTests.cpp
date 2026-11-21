@@ -55,7 +55,8 @@ int main()
     c.getState = [&]() -> auto& { return state; };
     c.getCommittedNotes = [&]() -> const auto& { return snapshot->notes; };
     c.getDisplayNotes = c.getCommittedNotes;
-    c.getAudioEditingScheme = [] { return AudioEditingScheme::Scheme::NotesPrimary; };
+    auto scheme = AudioEditingScheme::Scheme::NotesPrimary;
+    c.getAudioEditingScheme = [&] { return scheme; };
     c.getEditableContentSnapshot = [&] { return snapshot; };
     c.getActiveContentTimeGrid = [&] { return snapshot->timeGrid; };
     c.getF0Timeline = [] { return F0Timeline(441, 44100, 300); };
@@ -156,6 +157,13 @@ int main()
     check(snapshot->notes.size() == 3 && event == Event::SplitInHalf, "split");
     use(NoteControl::Merge);
     check(snapshot->notes.size() == 2 && event == Event::Merged, "merge");
+    scheme = AudioEditingScheme::Scheme::CorrectedF0Primary;
+    handler.selectAccessibleNote(0);
+    const float offset = snapshot->notes.front().pitchOffset;
+    use(NoteControl::Decrease);
+    check(close(snapshot->notes.front().pitchOffset, offset - 0.01), "OpenTune lowers by one cent");
+    use(NoteControl::Increase);
+    check(close(snapshot->notes.front().pitchOffset, offset), "OpenTune raises by one cent");
     if (!failures) std::puts("Accessible note controls passed");
     return failures ? 1 : 0;
 }

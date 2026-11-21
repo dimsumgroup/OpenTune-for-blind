@@ -5,6 +5,20 @@ namespace OpenTune {
 void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
                         int startSample, int numSamples, ContentKey replaceContent, bool loop, float initialRatio)
 {
+    playClip(source, sourceSampleRate, startSample, numSamples, replaceContent, loop, initialRatio, nullptr);
+}
+
+void NoteAudition::playComparison(const juce::AudioBuffer<float>& original, int originalStart,
+                                  const juce::AudioBuffer<float>& tunedNote, double sampleRate, ContentKey content)
+{
+    if (tunedNote.getNumChannels() > 0)
+        playClip(original, sampleRate, originalStart, tunedNote.getNumSamples(), content, false, 1.0f, &tunedNote);
+}
+
+void NoteAudition::playClip(const juce::AudioBuffer<float>& source, double sourceSampleRate,
+                            int startSample, int numSamples, ContentKey replaceContent, bool loop,
+                            float initialRatio, const juce::AudioBuffer<float>* tunedNote)
+{
     const int sourceLength = source.getNumSamples();
     const int sourceChannels = source.getNumChannels();
     if (sourceSampleRate <= 0.0 || sourceChannels <= 0 || sourceLength <= 0)
@@ -31,17 +45,22 @@ void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSam
     if (loop)
         setLoopPitchRatio(initialRatio);
     clip.initialRatio = loop ? loopPitchRatio_.load(std::memory_order_relaxed) : 1.0f;
-    clip.mono.setSize(1, numSamples);
+    const int secondStart = numSamples + juce::roundToInt(0.25 * sourceSampleRate);
+    clip.mono.setSize(1, tunedNote ? secondStart + numSamples : numSamples);
     clip.mono.clear();
-    const float channelGain = 1.0f / static_cast<float>(sourceChannels);
-    for (int ch = 0; ch < sourceChannels; ++ch)
-        clip.mono.addFrom(0, 0, source, ch, startSample, numSamples, channelGain);
-
     const int fade = juce::jmin(numSamples / 2, static_cast<int>(0.005 * sourceSampleRate));
-    if (fade > 0) {
-        clip.mono.applyGainRamp(0, 0, fade, 0.0f, 1.0f);
-        clip.mono.applyGainRamp(0, numSamples - fade, fade, 1.0f, 0.0f);
-    }
+    const auto copyNote = [&](const juce::AudioBuffer<float>& input, int from, int to) {
+        const float gain = 1.0f / static_cast<float>(input.getNumChannels());
+        for (int ch = 0; ch < input.getNumChannels(); ++ch)
+            clip.mono.addFrom(0, to, input, ch, from, numSamples, gain);
+        if (fade > 0) {
+            clip.mono.applyGainRamp(0, to, fade, 0.0f, 1.0f);
+            clip.mono.applyGainRamp(0, to + numSamples - fade, fade, 1.0f, 0.0f);
+        }
+    };
+    copyNote(source, startSample, 0);
+    if (tunedNote != nullptr)
+        copyNote(*tunedNote, 0, secondStart);
 
     slot.generation = generation;
 

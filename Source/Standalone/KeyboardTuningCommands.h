@@ -24,7 +24,8 @@ enum : juce::CommandID {
     toggleSolo,
     lowerTrackVolume,
     raiseTrackVolume,
-    resetTrackVolume
+    resetTrackVolume,
+    compareNote
 };
 
 inline const char* navigationName(juce::CommandID id)
@@ -59,6 +60,7 @@ inline juce::KeyPress shortcut(juce::CommandID id)
     if (id == openNotes) return {'L', cmd, 0};
     if (id == importVocal) return {'I', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == playPause) return {'P', cmd, 0};
+    if (id == compareNote) return {'P', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == nextNote) return {'N', cmd, 0};
     if (id == previousNote) return {'N', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == backFive || id == forwardFive)

@@ -3815,6 +3815,8 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         explicitSeekAnchor_.reset();
         awaitingSeekNotes_ = false;
         finishHeldPitch(false);
+        cancelPendingAudition();
+        if (noteAudition_) noteAudition_->stop();
         phraseLoop_.reset();
     }
 #endif
@@ -6011,6 +6013,8 @@ bool PianoRollComponent::handlePointerShortcut(const KeyShortcutConfig::KeyBindi
 void PianoRollComponent::focusLost(FocusChangeType cause)
 {
     finishHeldPitch(false);
+    if (pendingComparisonRevision_)
+        cancelPendingAudition();
     listeningToggleKey_ = 0;
     juce::Component::focusLost(cause);
 }
@@ -6097,6 +6101,33 @@ std::optional<double> PianoRollComponent::prepareKeyboardPlayback()
     return map.selectedPlaybackStart(snap->notes, interactionState_.noteSelection.selectedIndices);
 }
 
+void PianoRollComponent::compareSelectedNote()
+{
+    if (!processor_ || !toolHandler_ || !noteAudition_ || !prepareNotesForNavigation(true))
+        return;
+    finishHeldPitch(true);
+    parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Commit);
+    const auto snapshot = readEditedSnapshot();
+    const auto& selected = interactionState_.noteSelection.selectedIndices;
+    if (!snapshot || selected.size() != 1
+        || !juce::isPositiveAndBelow(selected.front(), static_cast<int>(snapshot->notes.size()))) {
+        toolHandler_->useNoteControl(NoteControl::Details, NoteParameter::PitchCent);
+        return;
+    }
+
+    const int index = selected.front();
+    cancelPendingAudition();
+    stopNotePitchAudition();
+    noteAudition_->stop();
+    if (processor_->isPlaying())
+        processor_->pause();
+    if (snapshot->needsCanonicalRender()) {
+        scheduleAuditionAfterRender(index, true, snapshot->contentRevision);
+    } else {
+        auditionNote(snapshot->notes[static_cast<size_t>(index)], nullptr, NotePlayback::OriginalThenTuned);
+    }
+}
+
 void PianoRollComponent::finishHeldPitch(bool commit)
 {
     if (!heldPitch_)
@@ -6157,7 +6188,7 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
             auto notes = getCommittedNotes();
             if (juce::isPositiveAndBelow(heldPitch_->index, static_cast<int>(notes.size()))) {
                 notes[static_cast<size_t>(heldPitch_->index)].pitchOffset += heldPitch_->cents / 100.0f;
-                announceForAccessibility(describeKeyboardNote(notes, heldPitch_->index, NoteDetail::Target));
+                announceForAccessibility(describeKeyboardNote(notes, heldPitch_->index, NoteDetail::Adjustment));
             }
             return true;
         }
@@ -6373,6 +6404,8 @@ void PianoRollComponent::visibilityChanged()
 #if JucePlugin_Build_Standalone
     if (!isShowing()) {
         finishHeldPitch(false);
+        cancelPendingAudition();
+        if (noteAudition_) noteAudition_->stop();
         phraseLoop_.reset();
     }
 #endif
@@ -6803,6 +6836,12 @@ juce::String PianoRollComponent::describeKeyboardNote(const std::vector<Note>& n
         return line;
     }
 
+    const int cents = juce::roundToInt((targetMidi - sungMidi) * 100.0f);
+    const auto adjustment = Loc::format(LOC_RAW("Note adjustment {0} cents"),
+                                        (cents > 0 ? "+" : "") + juce::String(cents));
+    if (detail == NoteDetail::Adjustment)
+        return text(targetMidi) + ", " + adjustment;
+
     // Times are on the project timeline, as in the host, not inside the audio file.
     const double timelineStart = sourceTimeToTimelineTime(note.startTime);
     const double timelineEnd = sourceTimeToTimelineTime(note.endTime);
@@ -6817,6 +6856,7 @@ juce::String PianoRollComponent::describeKeyboardNote(const std::vector<Note>& n
                                     juce::String(ordinal), juce::String(static_cast<int>(notes.size())));
     line << ", " << Loc::format(LOC_RAW("sung {0}"), text(sungMidi))
          << ", " << Loc::format(LOC_RAW("target {0}"), text(targetMidi))
+         << ", " << adjustment
          << ", " << Loc::format(LOC_RAW("start {0} s, length {1} s"),
                                 juce::String(timelineStart, 2), juce::String(timelineEnd - timelineStart, 2));
     if (isOpenDyne()) {
@@ -7062,10 +7102,13 @@ void PianoRollComponent::handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEv
     }
 }
 
-void PianoRollComponent::auditionNote(const Note& note, const RenderCache* renderCacheToOverlay)
+void PianoRollComponent::auditionNote(const Note& note, const RenderCache* renderCacheToOverlay, NotePlayback playback)
 {
-    if (noteAudition_ == nullptr || audioBuffer_ == nullptr || audioBufferSampleRate_ <= 0.0)
+    const bool comparing = playback == NotePlayback::OriginalThenTuned;
+    if (noteAudition_ == nullptr || audioBuffer_ == nullptr || audioBufferSampleRate_ <= 0.0) {
+        if (comparing) announceForAccessibility(LOC_RAW("No playable note"));
         return;
+    }
 
     // Note times are in source audio time, so the buffer index is computed directly.
     const double sampleRate = audioBufferSampleRate_;
@@ -7075,8 +7118,10 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
     int numSamples = juce::jlimit(0, totalSamples - startSample,
                                   static_cast<int>(std::llround(note.getDuration() * sampleRate)));
     numSamples = juce::jmin(numSamples, static_cast<int>(NoteAudition::kMaxDurationSeconds * sampleRate));
-    if (numSamples <= 0)
+    if (numSamples < 2) {
+        if (comparing) announceForAccessibility(LOC_RAW("No playable note"));
         return;
+    }
 
     // As in export: the original vocal with the rendered correction overlaid where available.
     // Rendered audio is stored at the render rate, so overlay only when the rates match.
@@ -7086,7 +7131,7 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
 
     const RenderCache* renderCache = renderCacheToOverlay;
     std::shared_ptr<const RenderCache> loadedRenderCache;
-    if (renderCache == nullptr && renderCacheProvider_ != nullptr && editedContentKey_.isValid()
+    if (!comparing && renderCache == nullptr && renderCacheProvider_ != nullptr && editedContentKey_.isValid()
         && std::abs(sampleRate - TimeCoordinate::kRenderSampleRate) < 1.0) {
         loadedRenderCache = renderCacheProvider_(editedContentKey_);
         renderCache = loadedRenderCache.get();
@@ -7108,6 +7153,10 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
     }
 
 #if JucePlugin_Build_Standalone
+    if (comparing) {
+        noteAudition_->playComparison(*audioBuffer_, startSample, segment, sampleRate, editedContentKey_);
+        return;
+    }
     noteAudition_->play(segment, sampleRate, 0, numSamples, editedContentKey_);
 #else
     noteAudition_->play(segment, sampleRate, 0, numSamples);
@@ -7210,7 +7259,8 @@ std::function<void(int)> PianoRollComponent::beginNoteAdjustment(NoteParameter p
     };
 }
 
-void PianoRollComponent::scheduleAuditionAfterRender(int noteIndex, bool explicitlyRequested)
+void PianoRollComponent::scheduleAuditionAfterRender(int noteIndex, bool explicitlyRequested,
+                                                     std::optional<uint64_t> comparisonRevision)
 {
     if (!accessibilityModeEnabled())
         return;
@@ -7220,6 +7270,7 @@ void PianoRollComponent::scheduleAuditionAfterRender(int noteIndex, bool explici
         return;
     }
 
+    pendingComparisonRevision_ = comparisonRevision;
     pendingAuditionNoteIndex_ = noteIndex;
     pendingAuditionContentKey_ = editedContentKey_;
 
@@ -7242,13 +7293,28 @@ void PianoRollComponent::scheduleAuditionAfterRender(int noteIndex, bool explici
     // Volume-only edits do not invalidate the render. Pitch edits enqueue a render
     // synchronously before returning, so a settled cache here means there is
     // nothing to wait for.
-    if (!cache->isCanonicalSettled())
+    const auto state = cache->getStateSnapshot();
+    if (!state.canonicalSettled) {
+        if (pendingComparisonRevision_ && !state.chunkStats.hasActiveWork())
+            playPendingAudition(true);
         return;
+    }
     playPendingAudition(false);
 }
 
 void PianoRollComponent::playPendingAudition(bool renderFailed)
 {
+    const bool comparing = pendingComparisonRevision_.has_value();
+    if (comparing) {
+        const auto snap = readEditedSnapshot();
+        const auto& selected = interactionState_.noteSelection.selectedIndices;
+        if (!snap || snap->contentRevision != *pendingComparisonRevision_ || !isShowing() || !hasKeyboardFocus(true)
+            || selected.size() != 1 || selected.front() != pendingAuditionNoteIndex_
+            || !processor_ || processor_->isPlaying()) {
+            cancelPendingAudition();
+            return;
+        }
+    }
     if (renderFailed) {
         cancelPendingAudition();
         announceForAccessibility(LOC_RAW("Not rendered yet"));
@@ -7282,11 +7348,13 @@ void PianoRollComponent::playPendingAudition(bool renderFailed)
         return;
 
     cancelPendingAudition();
-    auditionNote(notes[static_cast<size_t>(noteIndex)], cache.get());
+    auditionNote(notes[static_cast<size_t>(noteIndex)], cache.get(),
+                 comparing ? NotePlayback::OriginalThenTuned : NotePlayback::Single);
 }
 
 void PianoRollComponent::cancelPendingAudition()
 {
+    pendingComparisonRevision_.reset();
     pendingAuditionNoteIndex_ = -1;
     pendingAuditionContentKey_ = {};
 }

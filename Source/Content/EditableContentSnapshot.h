@@ -11,6 +11,7 @@
 #include "../Utils/DetectedKey.h"
 #include "../DSP/ReferenceFeatures.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -57,6 +58,16 @@ struct EditableContentSnapshot
     uint64_t timeGridRevision{0};
     // 与 ContentState 对齐：手工构造的可发布 snapshot 也是新内容身份，从 1 开始。
     uint64_t contentRevision{1};
+
+    bool needsCanonicalRender() const
+    {
+        if (!pitchShiftSettings.isIdentity())
+            return true;
+        if (pitchCurve != nullptr && pitchCurve->hasCorrectionLayer())
+            return true;
+        return std::any_of(notes.begin(), notes.end(),
+                           [](const Note& note) { return note.eq.has_value() && note.eq->active; });
+    }
 
     /** Authoritative F0 availability check. All Stage1 render decisions should
      *  gate on this, never on originalF0State enum alone. */

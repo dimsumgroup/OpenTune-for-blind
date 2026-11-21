@@ -109,6 +109,8 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                                         LOC_RAW("Open notes for keyboard tuning"));
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::nextNote, LOC_RAW("Next note"));
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::previousNote, LOC_RAW("Previous note"));
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::compareNote,
+                                        LOC_RAW("Compare original and tuned note"));
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::playPause, LOC(kPlayPause));
                     juce::PopupMenu navigation;
                     for (int id = KeyboardTuningCommands::backFive; id <= KeyboardTuningCommands::readPosition; ++id)

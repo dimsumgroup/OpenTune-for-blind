@@ -26,6 +26,9 @@ public:
     /// Play numSamples of source from startSample (replaces whatever is playing).
     void play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
               int startSample, int numSamples, ContentKey replaceContent = {}, bool loop = false, float initialRatio = 1.0f);
+    /// One isolated note twice, dry first and rendered second, separated by 250 ms.
+    void playComparison(const juce::AudioBuffer<float>& original, int originalStart,
+                        const juce::AudioBuffer<float>& tunedNote, double sampleRate, ContentKey content);
     void setLoopPitchRatio(float ratio) noexcept;
 
     // Standalone snapshots the audition once per block, before mixing tracks.
@@ -55,6 +58,8 @@ private:
         uint64_t generation = 0;
     };
 
+    void playClip(const juce::AudioBuffer<float>& source, double sampleRate, int startSample, int numSamples,
+                  ContentKey content, bool loop, float initialRatio, const juce::AudioBuffer<float>* tunedNote);
     int claimBuildSlot() noexcept;
     void returnSlot(int slotIndex) noexcept;
     void reclaimReturnedSlots() noexcept;

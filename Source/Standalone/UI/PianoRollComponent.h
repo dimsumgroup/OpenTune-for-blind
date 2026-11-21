@@ -491,6 +491,7 @@ public:
 #if JucePlugin_Build_Standalone
     void focusLost(FocusChangeType cause) override;
     bool handleListeningShortcut(const juce::KeyPress&);
+    void compareSelectedNote();
     void finishHeldPitch(bool commit);
     void tickListeningControls();
 
@@ -817,18 +818,21 @@ private:
     void clearNoteAccessibilityItems();
     bool prepareNotesForNavigation(bool feedback);
     void handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEvent event, const std::vector<Note>& notes, int index);
-    enum class NoteDetail { Navigation, Target, Full };
+    enum class NoteDetail { Navigation, Target, Adjustment, Full };
     juce::String describeKeyboardNote(const std::vector<Note>& notes, int index, NoteDetail detail) const;
     /** @param renderCacheToOverlay settled canonical render to overlay; when null the
      *  best available cache is used for navigation audition. */
-    void auditionNote(const Note& note, const RenderCache* renderCacheToOverlay = nullptr);
+    enum class NotePlayback { Single, OriginalThenTuned };
+    void auditionNote(const Note& note, const RenderCache* renderCacheToOverlay = nullptr,
+                      NotePlayback playback = NotePlayback::Single);
     juce::String keyboardToolName(ToolId tool) const;
     juce::String modulationPercentText(const Note& note) const;
     juce::String driftPercentText(const Note& note) const;
     juce::String volumeText(const Note& note) const;
     juce::String describeEditedSelection(const std::vector<Note>& notes, int index,
                                          const std::function<juce::String(int)>& valueAt) const;
-    void scheduleAuditionAfterRender(int noteIndex, bool explicitlyRequested = false);
+    void scheduleAuditionAfterRender(int noteIndex, bool explicitlyRequested = false,
+                                     std::optional<uint64_t> comparisonRevision = std::nullopt);
     void playPendingAudition(bool renderFailed);
     void cancelPendingAudition();
     void handleRenderTerminal(ContentKey key, bool completed);
@@ -839,6 +843,7 @@ private:
     RenderCacheProvider renderCacheProvider_;
     ContentKey pendingAuditionContentKey_;
     int pendingAuditionNoteIndex_ = -1;
+    std::optional<uint64_t> pendingComparisonRevision_;
     bool accessibilityModeApplied_ = false;
     int pressedPianoKey_ = -1;
 

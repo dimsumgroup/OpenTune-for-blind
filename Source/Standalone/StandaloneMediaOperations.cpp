@@ -955,16 +955,6 @@ bool hasVoicedFrame(const EditableContentSnapshot& snapshot)
     return std::any_of(f0.begin(), f0.end(), [](float hz) { return hz > 0.0f; });
 }
 
-bool needsRender(const EditableContentSnapshot& snapshot)
-{
-    if (!snapshot.pitchShiftSettings.isIdentity())
-        return true;
-    if (snapshot.pitchCurve != nullptr && snapshot.pitchCurve->hasCorrectionLayer())
-        return true;
-    return std::any_of(snapshot.notes.begin(), snapshot.notes.end(),
-                       [](const Note& note) { return note.eq.has_value() && note.eq->active; });
-}
-
 } // namespace
 
 struct ExportReadinessTracker::State {
@@ -1065,7 +1055,7 @@ struct ExportReadinessTracker::State {
         auto cache = service != nullptr ? service->getRenderCache(key) : nullptr;
         auto stats = cache != nullptr ? cache->getChunkStats() : RenderCache::ChunkStats{};
         const bool identityGrid = snapshot->timeGrid == nullptr || snapshot->timeGrid->isIdentity();
-        const bool dryWithoutRender = !needsRender(*snapshot) && identityGrid;
+        const bool dryWithoutRender = !snapshot->needsCanonicalRender() && identityGrid;
         if (stats.total() == 0) {
             if (!progress.renderRequested && !dryWithoutRender) {
                 progress.renderRequested = true;

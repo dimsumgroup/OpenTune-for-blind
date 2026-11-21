@@ -64,6 +64,40 @@ int main()
             return 4;
     if (audition.previewContentForBlock().isValid() || output.getMagnitude(0, 201) == 0.0f)
         return 3;
+    // Compare from inside a stereo source. Each half has the same four-second cap
+    // and its own fades. The original outside the selected range is silent.
+    constexpr int compareRate = 1000;
+    constexpr int length = 4000;
+    constexpr int gap = 250;
+    juce::AudioBuffer<float> original(2, 5100), corrected(1, 5000);
+    original.clear();
+    juce::FloatVectorOperations::fill(original.getWritePointer(0, 100), 0.5f, 5000);
+    juce::FloatVectorOperations::fill(corrected.getWritePointer(0), -0.5f, 5000);
+    audition.playComparison(original, 100, corrected, compareRate, vocal);
+    juce::AudioBuffer<float> pair(1, 2 * length + gap + 40);
+    pair.clear();
+    audition.beginAudioBlock();
+    if (audition.previewContentForBlock() != vocal)
+        return 5;
+    audition.mixPreparedBlock(pair, pair.getNumSamples(), compareRate);
+    if (pair.getSample(0, 10) != 0.25f || pair.getSample(0, length - 10) != 0.25f
+        || pair.getMagnitude(0, length, gap) != 0.0f
+        || pair.getSample(0, length + gap + 10) != -0.5f
+        || pair.getSample(0, 2 * length + gap - 10) != -0.5f
+        || pair.getMagnitude(0, 2 * length + gap, 40) != 0.0f || audition.previewContentForBlock().isValid())
+        return 6;
+    // Space can stop a comparison in the gap, before the tuned version starts.
+    audition.playComparison(original, 5090, corrected, compareRate, vocal);
+    audition.beginAudioBlock();
+    pair.clear();
+    audition.mixPreparedBlock(pair, 20, compareRate);
+    audition.stop();
+    audition.beginAudioBlock();
+    pair.clear();
+    audition.mixPreparedBlock(pair, pair.getNumSamples(), compareRate);
+    if (pair.getMagnitude(0, pair.getNumSamples()) != 0.0f || audition.previewContentForBlock().isValid())
+        return 7;
+    std::puts("Original/tuned comparison: source offset, order, silence, duration cap and cancellation passed.");
     std::puts("Held vocal preview: pitch, looping, backing isolation, release and one-shot mix passed.");
     return 0;
 }
