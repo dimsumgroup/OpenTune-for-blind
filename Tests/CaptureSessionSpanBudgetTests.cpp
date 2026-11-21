@@ -756,6 +756,69 @@ void runTake(CaptureSession& session, int64_t hostStart, int numSamples, float v
     session.tick();
 }
 
+bool testEmptyRecapturePreservesEditedNotes()
+{
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
+    session.prepareToPlay(48000.0, 512, 2);
+    auto state = makeContentState(64, 48000.0, [](int64_t) { return 0.25f; }, {OpenTune::Note{}});
+    const auto id = session.testInjectSegment(std::move(state), SegmentState::Edited,
+                                             0.0, 64.0 / 48000.0, 1, 48000.0);
+    if (!session.pinDisplaySegment(id) || !session.armNewCapture())
+        return false;
+    feedBlock(session, 64, 0, true, 0.1f, 0.0f);
+    feedBlock(session, 64, 0, true, 0.0f, 0.0f); // loop back and overwrite the take with zeros
+    session.stopCapture();
+    session.tick();
+    auto* old = findById(session, id);
+    if (!old || old->content->content().notes.size() != 1 || counters.publish != 0
+        || !session.takeEmptyCaptureNotice() || session.takeEmptyCaptureNotice())
+        return false;
+    if (!session.armNewCapture())
+        return false;
+    feedBlock(session, 64, 0, true, 0.0f, 0.0f);
+    feedBlock(session, 64, 128, true, 0.0f, 0.000001f); // quiet signal in right channel
+    session.stopCapture();
+    session.tick();
+    if (session.testSegments().size() != 2)
+        return false;
+    if (!session.armNewCapture())
+        return false;
+    feedBlock(session, 64, 0, true, 0.0f, 0.0f);
+    session.stopCapture();
+    session.tick();
+    if (!session.takeEmptyCaptureNotice())
+        return false;
+    return findById(session, id) != nullptr && counters.publish == 1
+        && session.pinDisplaySegment(id) && !session.takeEmptyCaptureNotice();
+}
+
+bool testPinnedDisplayAndPlayhead()
+{
+    Counters counters;
+    CaptureSession session(countingBindings(counters));
+    session.prepareToPlay(48000.0, 512, 1);
+    auto state = makeContentState(64, 48000.0, [](int64_t) { return 0.5f; });
+    const auto a = session.testInjectSegment(std::move(state), SegmentState::Edited,
+                                            0.0, 64.0 / 48000.0, 1, 48000.0);
+    const auto b = session.testInjectEditedSegment(5.0, 1.0, 0, nullptr, 48000.0);
+    OpenTune::Capture::SegmentInfo info;
+    if (!session.pinDisplaySegment(a) || session.pinDisplaySegment(999)
+        || !session.resolveDisplaySegment(5.1, info) || info.contentKey.objectId != a)
+        return false;
+    if (!session.pinDisplaySegment(0) || !session.resolveDisplaySegment(5.1, info)
+        || info.contentKey.objectId != b || !session.pinDisplaySegment(a))
+        return false;
+    runTake(session, 32, 32, 0.5f, 48000.0);
+    const auto piece = session.pinnedDisplaySegment();
+    if (piece == 0 || piece == a || !session.resolveDisplaySegment(5.1, info)
+        || info.contentKey.objectId != piece)
+        return false;
+    runTake(session, 0, 32, 0.5f, 48000.0);
+    return session.pinnedDisplaySegment() == 0 && session.resolveDisplaySegment(5.1, info)
+        && info.contentKey.objectId == b;
+}
+
 bool testNewTakeFullyCoversOldEditedSegment()
 {
     Counters counters;
@@ -1142,6 +1205,14 @@ bool testApplyExternalEditCombinesAllOwners()
 int main()
 {
     int failed = 0;
+    if (!testEmptyRecapturePreservesEditedNotes()) {
+        std::fputs("FAIL: silent recapture damaged existing notes or lost a quiet range\n", stderr);
+        ++failed;
+    }
+    if (!testPinnedDisplayAndPlayhead()) {
+        std::fputs("FAIL: display pin did not survive playhead movement or resolve after trim\n", stderr);
+        ++failed;
+    }
     if (!testSpanBudgetExhaustionDropsWholeTake()) {
         std::fputs("FAIL: span budget exhaustion drops the whole take\n", stderr);
         ++failed;

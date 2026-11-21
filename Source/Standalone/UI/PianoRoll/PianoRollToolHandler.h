@@ -88,6 +88,7 @@ public:
     enum class KeyboardNoteEvent
     {
         Selected,    // moved to a note with an arrow, Home or End
+        AuditionRequested,
         PitchMoved,  // pitch moved with Up/Down
         Info,        // full details requested (I key)
         NoNotes,     // there are no notes at all
@@ -277,6 +278,8 @@ public:
     explicit PianoRollToolHandler(Context context);
 
     void setTool(ToolId tool);
+    void useNoteControl(NoteControl action, NoteParameter parameter, int steps = 1);
+    void selectAccessibleNote(int index);
     void setPitchGridMode(PitchGridMode mode) { pitchGridMode_ = mode; }
     void mouseMove(const juce::MouseEvent& e);
     void mouseDown(const juce::MouseEvent& e);
@@ -365,6 +368,7 @@ private:
     void handleTimeToolMouseDoubleClick(const juce::MouseEvent& e);
     // §8.4: Delete key removes selected handle (non-endpoint).
     bool handleTimeToolDeleteSelected();
+    bool navigateNotes(int keyCode);
     bool handleNoteArrowKey(const juce::KeyPress& key);
     bool handleNoteArrowKeyPreAccessibility(const juce::KeyPress& key);
     void moveSelectedNotesPitchByKeyboard(int direction, bool fineCents = false, bool resetToSung = false,
@@ -375,7 +379,7 @@ private:
     void notifyKeyboardNote(KeyboardNoteEvent event, const std::vector<Note>& notes, int index);
     void splitSelectedNoteByKeyboard(bool atEditCursor = false);
     void mergeSelectedNoteWithNext();
-    void adjustSelectedNotesModDriftByKeyboard(int direction, bool fine);
+    void adjustSelectedNotesModDriftByKeyboard(int direction, bool fine, bool modulation);
     void adjustSelectedNotesVolumeByKeyboard(int direction, bool fine);
     void resetSelectedNotesVolumeByKeyboard();
     bool applyNoteDefaultActionByKeyboard();

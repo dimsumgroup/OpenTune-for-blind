@@ -146,6 +146,11 @@ public:
     void resized() override;
     void setZoomControlsArea(juce::Rectangle<int> area);
     void onHeartbeatTick();
+#if JucePlugin_Build_Standalone
+    std::function<void()> toggleEditedTrackSolo;
+    std::optional<double> prepareKeyboardPlayback();
+    void focusNoteAtPlayhead(double time, bool feedback);
+#endif
 
     void setEditedContent(ContentKey contentKey,
                            std::shared_ptr<const PitchCurveSnapshot> curve,
@@ -226,6 +231,8 @@ public:
     void setCurrentTool(ToolId tool);
     void setExperimentalFeaturesEnabled(bool enabled);
     ToolId getCurrentTool() const { return currentTool_; }
+    void useAccessibleNoteControl(NoteControl action, NoteParameter parameter);
+    std::function<void(int)> beginNoteAdjustment(NoteParameter parameter);
     PianoRollToolHandler* getToolHandler() const { return toolHandler_.get(); }
     void setShowWaveform(bool shouldShow);
     void setShowPianoKeyboard(bool shouldShow);
@@ -481,6 +488,32 @@ private:
 public:
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyStateChanged(bool isKeyDown) override;
+#if JucePlugin_Build_Standalone
+    void focusLost(FocusChangeType cause) override;
+    bool handleListeningShortcut(const juce::KeyPress&);
+    void finishHeldPitch(bool commit);
+    void tickListeningControls();
+
+    struct HeldPitch {
+        ContentKey content;
+        uint64_t notesRevision;
+        uint64_t pitchRevision;
+        int index;
+        int keyCode;
+        int cents;
+        float baseRatio;
+        double pressedAtMs;
+    };
+    void seekToFocusedNote(const std::vector<Note>& notes, int index);
+    std::optional<double> explicitSeekAnchor_;
+    bool followingPlayhead_ = false;
+    bool awaitingSeekNotes_ = false;
+    bool pendingSeekFeedback_ = false;
+    std::optional<HeldPitch> heldPitch_;
+    std::optional<juce::Range<double>> phraseLoop_;
+    bool quietTuning_ = false;
+    int listeningToggleKey_ = 0;
+#endif
 
     /// Re-read notes from the content store, update the cache, and return the snapshot used.
     std::shared_ptr<const EditableContentSnapshot> refreshEditedContentNotes();
@@ -782,6 +815,7 @@ private:
     std::vector<std::unique_ptr<NoteAccessibilityItem>> noteAccessibilityItems_;
     void syncNoteAccessibilityItems();
     void clearNoteAccessibilityItems();
+    bool prepareNotesForNavigation(bool feedback);
     void handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEvent event, const std::vector<Note>& notes, int index);
     enum class NoteDetail { Navigation, Target, Full };
     juce::String describeKeyboardNote(const std::vector<Note>& notes, int index, NoteDetail detail) const;
@@ -794,7 +828,7 @@ private:
     juce::String volumeText(const Note& note) const;
     juce::String describeEditedSelection(const std::vector<Note>& notes, int index,
                                          const std::function<juce::String(int)>& valueAt) const;
-    void scheduleAuditionAfterRender(int noteIndex);
+    void scheduleAuditionAfterRender(int noteIndex, bool explicitlyRequested = false);
     void playPendingAudition(bool renderFailed);
     void cancelPendingAudition();
     void handleRenderTerminal(ContentKey key, bool completed);

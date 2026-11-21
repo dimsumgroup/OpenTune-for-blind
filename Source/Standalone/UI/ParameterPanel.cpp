@@ -1,4 +1,5 @@
 #include "ParameterPanel.h"
+#include "../../Utils/ScreenReaderAnnouncer.h"
 #include "ToolbarIcons.h"
 #include "UiAssets.h"
 #include "../../Utils/PitchControlConfig.h"
@@ -429,6 +430,72 @@ ParameterPanel::ParameterPanel()
     viewport_.setScrollBarThickness(UIColors::scrollBarThickness);
     addAndMakeVisible(viewport_);
     viewport_.setViewedComponent(&contentComponent_, false);
+
+    for (const auto& [button, action] : std::initializer_list<std::pair<juce::TextButton*, NoteControl>>{
+            { &previousNote_, NoteControl::Previous }, { &nextNote_, NoteControl::Next },
+            { &decreaseNote_, NoteControl::Decrease }, { &increaseNote_, NoteControl::Increase },
+            { &noteDetails_, NoteControl::Details }, { &auditionNote_, NoteControl::Audition } }) {
+        contentComponent_.addChildComponent(*button);
+        button->onClick = [this, action] {
+            if (onNoteControl)
+                onNoteControl(action, static_cast<NoteParameter>(noteParameter_.getSelectedId()));
+        };
+    }
+    contentComponent_.addChildComponent(noteParameter_);
+    contentComponent_.addChildComponent(noteActions_);
+    noteActions_.onClick = [this] {
+        juce::PopupMenu menu;
+        menu.addItem(1, LOC_RAW("Split note"));
+        menu.addItem(2, LOC_RAW("Merge with next note"));
+        menu.addItem(3, LOC_RAW("Restore sung pitch"));
+        juce::Component::SafePointer<ParameterPanel> panel(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&noteActions_),
+                           [panel](int choice) {
+            if (panel == nullptr || !panel->onNoteControl || choice == 0)
+                return;
+            const NoteControl actions[] = { NoteControl::Split, NoteControl::Merge, NoteControl::OriginalPitch };
+            if (choice >= 1 && choice <= 3)
+                panel->onNoteControl(actions[choice - 1], NoteParameter::PitchCent);
+        });
+    };
+    contentComponent_.addChildComponent(noteDrag_);
+    noteDrag_.setRange(-12.0, 12.0, 1.0);
+    noteDrag_.setValue(0, juce::dontSendNotification);
+    noteDrag_.setMouseDragSensitivity(288);
+    noteDrag_.setScrollWheelEnabled(false);
+    noteDrag_.setVelocityModeParameters(1.0, 1, 0.0, false);
+    noteDrag_.setWantsKeyboardFocus(true);
+    noteDrag_.textFromValueFunction = [](double value) {
+        const int steps = juce::roundToInt(value);
+        const auto amount = (steps > 0 ? juce::String("+") : juce::String()) + juce::String(steps);
+        return Loc::format(LOC_RAW("{0} steps"), amount);
+    };
+    noteDrag_.onDragStart = [this] {
+        lastDragAnnouncementMs_ = 0;
+        if (onBeginNoteAdjustment)
+            finishNoteDrag_ = onBeginNoteAdjustment(static_cast<NoteParameter>(noteParameter_.getSelectedId()));
+    };
+    noteDrag_.onValueChange = [this] {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (finishNoteDrag_ && noteDrag_.isMouseButtonDown() && now - lastDragAnnouncementMs_ >= 260.0) {
+            lastDragAnnouncementMs_ = now;
+            a11y::announce(noteDrag_, noteDrag_.getTextFromValue(noteDrag_.getValue()));
+        }
+    };
+    noteDrag_.onDragEnd = [this] {
+        auto finish = std::move(finishNoteDrag_);
+        const int steps = juce::roundToInt(noteDrag_.getValue());
+        noteDrag_.setValue(0, juce::dontSendNotification);
+        if (finish && steps != 0)
+            finish(steps);
+    };
+    refreshNoteControlText();
+    noteParameter_.onChange = [this] {
+        noteDrag_.setTitle(LOC_RAW("Drag to adjust note") + ", " + noteParameter_.getText());
+        decreaseNote_.setTitle(LOC_RAW("Decrease") + ": " + noteParameter_.getText());
+        increaseNote_.setTitle(LOC_RAW("Increase") + ": " + noteParameter_.getText());
+    };
+    noteParameter_.onChange();
 
     // ========== Pitch Correction Section ==========
     setupHeader(pitchCorrectionHeader_, LOC(kPitchCorrection));
@@ -873,6 +940,25 @@ int ParameterPanel::layoutContent(int width)
     // 控件 setBounds 永远给完整尺寸，高度不足时由 Viewport 滚动显示
     // ══════════════════════════════════════════════════════════════════
     int y = innerPadding;
+    if (noteParameter_.isVisible()) {
+        constexpr int h = 40;
+        constexpr int gap = 4;
+        auto twoButtons = [&](juce::TextButton& left, juce::TextButton& right) {
+            left.setBounds(contentLeft, y, colWidth - gap / 2, h);
+            right.setBounds(contentLeft + colWidth + gap / 2, y, contentWidth - colWidth - gap / 2, h);
+            y += h + gap;
+        };
+        twoButtons(previousNote_, nextNote_);
+        twoButtons(noteDetails_, auditionNote_);
+        noteParameter_.setBounds(contentLeft, y, contentWidth, h);
+        y += h + gap;
+        twoButtons(decreaseNote_, increaseNote_);
+        noteDrag_.setBounds(contentLeft, y, contentWidth, 68);
+        y += 68 + gap;
+        noteActions_.setBounds(contentLeft, y, contentWidth, h);
+        y += h + gap;
+        y += spacing;
+    }
 
     // ── Pitch Correction 标题 ──
     pitchCorrectionHeader_.setBounds(contentLeft, y, contentWidth, headerHeight);
@@ -1000,8 +1086,58 @@ void ParameterPanel::applyTheme()
     repaint();
 }
 
+void ParameterPanel::showNoteControls(bool show)
+{
+    if (noteParameter_.isVisible() == show)
+        return;
+    noteParameter_.setVisible(show);
+    noteActions_.setVisible(show);
+    noteDrag_.setVisible(show);
+    if (!show) finishNoteDrag_ = {};
+    for (auto* button : { &previousNote_, &nextNote_, &decreaseNote_, &increaseNote_, &noteDetails_, &auditionNote_ })
+        button->setVisible(show);
+    resized();
+}
+
+void ParameterPanel::refreshNoteControlText()
+{
+    previousNote_.setButtonText(LOC_RAW("Previous note"));
+    nextNote_.setButtonText(LOC_RAW("Next note"));
+    noteDetails_.setButtonText(LOC_RAW("Note details"));
+    noteActions_.setButtonText(LOC_RAW("More note actions"));
+    noteActions_.setTitle(noteActions_.getButtonText());
+    auditionNote_.setButtonText(LOC_RAW("Audition note"));
+    for (auto* button : { &previousNote_, &nextNote_, &noteDetails_, &auditionNote_ })
+        button->setTitle(button->getButtonText());
+    decreaseNote_.setButtonText(LOC_RAW("Decrease"));
+    increaseNote_.setButtonText(LOC_RAW("Increase"));
+    noteParameter_.setTitle(LOC_RAW("Note adjustment"));
+    noteDrag_.setDescription(LOC_RAW("Drag up or down. Release to apply. Return to zero to cancel."));
+    const int previousId = noteParameter_.getSelectedId();
+    noteParameter_.clear(juce::dontSendNotification);
+    const auto add = [this](NoteParameter parameter, const char* key) {
+        noteParameter_.addItem(LOC_RAW(key), static_cast<int>(parameter));
+    };
+    add(NoteParameter::PitchCent, "Pitch, 1 cent");
+    add(NoteParameter::PitchTenCents, "Pitch, 10 cents");
+    add(NoteParameter::PitchSemitone, "Pitch, 1 semitone");
+    add(NoteParameter::StartTime, "Note start, 10 ms");
+    add(NoteParameter::EndTime, "Note end, 10 ms");
+    if (openDyneMode_) {
+        add(NoteParameter::Modulation, "Modulation, 1%");
+        add(NoteParameter::Drift, "Drift, 1%");
+        add(NoteParameter::Volume, "Volume, 0.1 dB");
+    }
+    const int selectedId = noteParameter_.indexOfItemId(previousId) >= 0
+        ? previousId : static_cast<int>(NoteParameter::PitchCent);
+    noteParameter_.setSelectedId(selectedId, juce::dontSendNotification);
+    if (noteParameter_.onChange)
+        noteParameter_.onChange();
+}
+
 void ParameterPanel::refreshLocalizedText()
 {
+    refreshNoteControlText();
     applyAccessibilityTitles();
 
     // 更新 Pitch Correction 部分

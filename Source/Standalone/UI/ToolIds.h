@@ -30,5 +30,8 @@ enum class PitchGridMode : int {
     KeyScale = 2     // 吸附到活动调式音阶（默认）
 };
 
+enum class NoteControl { Previous, Next, Details, Audition, Decrease, Increase, Split, Merge, OriginalPitch };
+enum class NoteParameter { PitchCent = 1, PitchTenCents, PitchSemitone, Modulation, Drift, Volume, StartTime, EndTime };
+
 } // namespace OpenTune
 

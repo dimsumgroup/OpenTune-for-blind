@@ -92,6 +92,14 @@ public:
     void removeListener(Listener* listener);
 
     void setActiveTool(int toolId);
+    void showNoteControls(bool show);
+    void focusNextNote()
+    {
+        if (nextNote_.isShowing() && nextNote_.isEnabled())
+            nextNote_.grabKeyboardFocus();
+    }
+    std::function<void(NoteControl, NoteParameter)> onNoteControl;
+    std::function<std::function<void(int)>(NoteParameter)> onBeginNoteAdjustment;
     void setExperimentalFeaturesEnabled(bool enabled);
 
     /** OpenDyne（NotesPrimary）模式：切换工具在上 / Pitch Shift 在底部布局。 */
@@ -197,6 +205,13 @@ private:
     // Tab can land on a control scrolled out of the panel (NVDA reported Pitch snap as
     // "offscreen"): scroll it into view.
     void globalFocusChanged(juce::Component* focusedComponent) override;
+
+    void refreshNoteControlText();
+    juce::TextButton previousNote_, nextNote_, decreaseNote_, increaseNote_, noteDetails_, auditionNote_, noteActions_;
+    a11y::AccessibleComboBox noteParameter_;
+    juce::Slider noteDrag_ { juce::Slider::RotaryVerticalDrag, juce::Slider::NoTextBox };
+    std::function<void(int)> finishNoteDrag_;
+    double lastDragAnnouncementMs_ = 0.0;
 
     // Pitch Correction Section
     juce::Label pitchCorrectionHeader_;

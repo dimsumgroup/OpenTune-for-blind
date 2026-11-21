@@ -1,4 +1,5 @@
 #include "MenuBarComponent.h"
+#include "../KeyboardTuningCommands.h"
 #include "../PluginProcessor.h"
 #include "UIColors.h"
 #include "../../Utils/LocalizationManager.h"
@@ -101,6 +102,27 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
         {
             if (profile_ == Profile::Standalone) {
                 menu.addItem(ImportAudio, LOC(kImportAudio));
+                if (standaloneKeyboardCommands != nullptr) {
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::importVocal,
+                                        LOC_RAW("Import vocal and open notes..."));
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::openNotes,
+                                        LOC_RAW("Open notes for keyboard tuning"));
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::nextNote, LOC_RAW("Next note"));
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::previousNote, LOC_RAW("Previous note"));
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::playPause, LOC(kPlayPause));
+                    juce::PopupMenu navigation;
+                    for (int id = KeyboardTuningCommands::backFive; id <= KeyboardTuningCommands::readPosition; ++id)
+                        navigation.addCommandItem(standaloneKeyboardCommands, id, LOC_RAW(KeyboardTuningCommands::navigationName(id)));
+                    menu.addSubMenu(LOC_RAW("Move playhead"), navigation);
+                    juce::PopupMenu trackMix;
+                    for (int id = KeyboardTuningCommands::readTrackMix; id <= KeyboardTuningCommands::resetTrackVolume; ++id)
+                        trackMix.addCommandItem(standaloneKeyboardCommands, id, LOC_RAW(KeyboardTuningCommands::trackMixName(id)));
+                    menu.addSubMenu(LOC_RAW("Track mix"), trackMix);
+                }
+                if (makeTrackMenu)
+                    menu.addSubMenu(LOC_RAW("Select track"), makeTrackMenu());
+                if (makeClipMenu)
+                    menu.addSubMenu(LOC_RAW("Open clip in piano roll"), makeClipMenu());
 
                 juce::PopupMenu exportMenu;
                 exportMenu.addItem(ExportSelectedClip, LOC(kExportSelectedClip));
@@ -127,6 +149,8 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                 menu.addSeparator();
             }
 
+            menu.addItem(ToggleAccessibilityMode, LOC(kAccessibilityMode), true,
+                         processor_.getAppPreferences().getAccessibilityModeEnabled());
             menu.addItem(OpenPreferences, LOC(kOptions));
             menu.addSeparator();
             juce::PopupMenu helpMenu;
@@ -246,6 +270,16 @@ void MenuBarComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
         case ClearRecentProjects:
             listeners_.call([](Listener& l) { l.clearRecentProjectsRequested(); });
             break;
+
+        case ToggleAccessibilityMode:
+        {
+            auto& preferences = processor_.getAppPreferences();
+            ProcessingPreferencePatch patch;
+            patch.accessibilityModeEnabled = !preferences.getAccessibilityModeEnabled();
+            applyProcessingPreferencePatch(preferences, patch, {}, onSharedPreferencesChanged);
+            menuItemsChanged();
+            break;
+        }
 
         case OpenPreferences:
             listeners_.call([](Listener& l) { l.preferencesRequested(); });

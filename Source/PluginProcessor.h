@@ -596,7 +596,7 @@ private:
                           const ReferenceFeatureSet& result);
 
     /** 混音全部试听源：pianoKeyAudition 无条件混入；notePitchAudition 仅实时处理时混入。 */
-    void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate);
+    void mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate, float noteGain = 1.0f);
 
 public:
     // Track State Management
@@ -992,7 +992,7 @@ public:
     // PlayHeadState. Host plugins/ARA use getPlayHeadState() const reference for UI.
     // Writes only via Standalone setter methods (play/pause/stop/setPosition/setLoopEnabled).
 #if JucePlugin_Build_Standalone
-    void play();
+    void play(std::optional<double> startPosition = std::nullopt);
     void pause();
     void stop();
     void pauseAtPosition(double targetSeconds);

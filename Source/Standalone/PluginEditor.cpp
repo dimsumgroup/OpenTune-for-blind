@@ -39,11 +39,14 @@
 #include "Editor/ComponentListenerSubscription.h"
 #include "StandaloneAudioDeviceSync.h"
 #include "StandaloneApp.h"
+#include "KeyboardTuningCommands.h"
+#include "TimelineNavigation.h"
 #include "Utils/TimeCoordinate.h"
 #include "Content/StandaloneClipContent.h"
 #include "Content/StandaloneContentRepository.h"
 #include "StandaloneMediaOperations.h"
 #include "Utils/KeyShortcutConfig.h"
+#include "Utils/ScreenReaderAnnouncer.h"
 #include "Utils/PlacementActions.h"
 #if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
 #include "ControlEditorBridge.h"
@@ -669,6 +672,20 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     
     // Setup Menu Bar
     menuBar_.addListener(this);
+    menuBar_.onSharedPreferencesChanged = [this] { syncSharedAppPreferences(); };
+
+    pianoRoll_.toggleEditedTrackSolo = [this] {
+        const int track = getStandaloneActiveTrack(processorRef_);
+        const bool solo = !getStandaloneTrackSolo(processorRef_, track);
+        trackSoloToggled(track, solo);
+        a11y::announce(pianoRoll_, solo ? LOC_RAW("Track solo on") : LOC_RAW("Track solo off"));
+    };
+    keyboardCommands_.setFirstCommandTarget(this);
+    keyboardCommands_.registerAllCommandsForTarget(this);
+    addKeyListener(keyboardCommands_.getKeyMappings());
+    menuBar_.standaloneKeyboardCommands = &keyboardCommands_;
+    menuBar_.makeTrackMenu = [this] { return makeTrackMenu(); };
+    menuBar_.makeClipMenu = [this] { return makeClipMenu(); };
 
     // Undo/Redo 菜单项实时反映撤销栈状态
     menuBar_.canUndoQuery = [this]() { return processorRef_.getUndoManager().canUndo(); };
@@ -790,6 +807,12 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     // Setup Parameter Panel
     parameterPanel_.addListener(this);
     // Pitch Grid 全局开关 → PianoRollToolHandler 吸附模式
+    parameterPanel_.onBeginNoteAdjustment = [this](NoteParameter parameter) {
+        return pianoRoll_.beginNoteAdjustment(parameter);
+    };
+    parameterPanel_.onNoteControl = [this](NoteControl action, NoteParameter parameter) {
+        pianoRoll_.useAccessibleNoteControl(action, parameter);
+    };
     parameterPanel_.onPitchGridModeChanged = [this](PitchGridMode mode) {
         if (auto* handler = pianoRoll_.getToolHandler())
             handler->setPitchGridMode(mode);
@@ -1017,6 +1040,7 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
 
 OpenTuneAudioProcessorEditor::~OpenTuneAudioProcessorEditor()
 {
+    removeKeyListener(keyboardCommands_.getKeyMappings());
     parameterPanel_.commitPendingEdits();
     processorRef_.setPlacementChangedCallback({});
     processorRef_.setContentChangedCallback({});
@@ -1353,7 +1377,7 @@ void OpenTuneAudioProcessorEditor::showDemoTourStep(DemoTourStep step)
             break;
         case DemoTourStep::OpenPianoRoll:
             demoTourCallout_.show(LOC_RAW("Demo project"),
-                LOC_RAW("This demo song is now on the track. Double-tap the audio clip to open the piano roll and edit its pitch."),
+                LOC_RAW("Double-click a clip, or choose Open clip in piano roll from the File menu."),
                 {}, skip);
             break;
         case DemoTourStep::Rendering:
@@ -2234,6 +2258,7 @@ void OpenTuneAudioProcessorEditor::syncSharedAppPreferences()
     // EQ popup「以后不再提示」偏好直接注入（无中转层）
     pianoRoll_.setAppPreferences(&appPreferences_);
     pianoRoll_.applyAccessibilityMode();
+    parameterPanel_.showNoteControls(sharedPreferences.accessibilityModeEnabled && !isWorkspaceView_);
 
     if (!appPreferences_.getNoteTransposePreviewEnabled())
         processorRef_.stopNotePitchAudition();
@@ -2456,16 +2481,9 @@ bool OpenTuneAudioProcessorEditor::applyPlacementSelectionPlan(
             return false;
     }
 
-    bool arrangementCommitted = false;
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    if (commitArrangementSelection) {
-        arrangementView_.commitControlSelection(plan.trackId, plan.placementId);
-        arrangementCommitted = true;
-    }
-#else
-    jassert(!commitArrangementSelection);
-#endif
-    if (!arrangementCommitted && synchronizeSelectionContext)
+    if (commitArrangementSelection)
+        arrangementView_.selectSinglePlacement(plan.trackId, plan.placementId);
+    else if (synchronizeSelectionContext)
         applyPlacementSelectionContext(plan.trackId, plan.placementId);
 
     if (plan.openEditor && isWorkspaceView_) {
@@ -2694,6 +2712,11 @@ bool OpenTuneAudioProcessorEditor::requestExit(bool discardUnsaved)
 
 void OpenTuneAudioProcessorEditor::importAudioRequested()
 {
+    chooseAudioForImport(false);
+}
+
+void OpenTuneAudioProcessorEditor::chooseAudioForImport(bool openNotes)
+{
     if (externalEditActive_)
         return;
 // Direct file chooser dialog with multi-select support
@@ -2718,10 +2741,10 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
         LOC(kSelectAudioFilesToImport),
         juce::File::getSpecialLocation(juce::File::userHomeDirectory),
         wildcardFilter,
-        true,
+        !openNotes,
         true,
         &contentRoot_,
-        [safeThis](const juce::Array<juce::File>& selectedFiles)
+        [safeThis, openNotes](const juce::Array<juce::File>& selectedFiles)
     {
         if (safeThis == nullptr)
             return;
@@ -2738,7 +2761,7 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
         if (selectedFiles.size() == 1)
         {
 // Single file: import directly to currently selected track
-            safeThis->importAudioFileToTrack(currentTrack, selectedFiles[0]);
+            safeThis->importAudioFileToTrack(currentTrack, selectedFiles[0], std::nullopt, openNotes);
         }
         else
         {
@@ -2816,9 +2839,10 @@ void OpenTuneAudioProcessorEditor::importAudioRequested()
 }
 
 void OpenTuneAudioProcessorEditor::importAudioFileToTrack(int trackId, const juce::File& file,
-                                                            std::optional<double> timelineStartSeconds)
+                                                            std::optional<double> timelineStartSeconds, bool openNotes)
 {
     PendingImport pendingImport;
+    pendingImport.openNotesAfterImport = openNotes;
     pendingImport.placementRequest.layout = StandaloneMediaOperations::ImportLayout::Single;
     pendingImport.placementRequest.firstTrackId = trackId;
     pendingImport.placementRequest.startTimelineSec = timelineStartSeconds;
@@ -2989,7 +3013,7 @@ void OpenTuneAudioProcessorEditor::startPendingImport(PendingImport pendingImpor
                             placementRequest.sequentialCursorSec = cursor->second;
                     }
                     const auto result = safeThis->commitImportedAudio(
-                        std::move(preparedImport), placementRequest, true, false);
+                        std::move(preparedImport), placementRequest, true, pendingImport.openNotesAfterImport);
                     if (!result.isValid())
                     {
                         safeThis->isImportInProgress_ = false;
@@ -3032,6 +3056,17 @@ void OpenTuneAudioProcessorEditor::startPendingImport(PendingImport pendingImpor
                         return;
                     }
 
+                    if (pendingImport.openNotesAfterImport) {
+                        safeThis->enableKeyboardTuning();
+                        const int track = result.placement.trackId;
+                        const auto identity = safeThis->processorRef_.getStandaloneArrangement()->getTrackIdentity(track);
+                        safeThis->openClipFromMenu({track, committedPlacement.placementId, identity});
+                    }
+                    if (safeThis->appPreferences_.getAccessibilityModeEnabled()) {
+                        const auto message = Loc::format(LOC_RAW("Imported {0} on track {1}"),
+                            pendingImport.file.getFileName(), juce::String(result.placement.trackId + 1));
+                        a11y::announce(*safeThis, message, a11y::SpeechQueue::keepAll);
+                    }
                     safeThis->processNextImportInQueue();
                 });
             });
@@ -3054,6 +3089,7 @@ void OpenTuneAudioProcessorEditor::processNextImportInQueue()
 
 void OpenTuneAudioProcessorEditor::notifyControlBusyStateChanged()
 {
+    menuBar_.menuItemsChanged();
 #if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
     if (controlEditorBridge_ != nullptr)
         controlEditorBridge_->busyStateChanged();
@@ -3644,6 +3680,7 @@ UndoAction* OpenTuneAudioProcessorEditor::performUndoRedoAction(
 
 void OpenTuneAudioProcessorEditor::afterUndoRedo()
 {
+    menuBar_.menuItemsChanged();
     projectSession_.markDirty();
     syncActiveSelectionFromProcessor();
 }
@@ -3664,6 +3701,7 @@ void OpenTuneAudioProcessorEditor::languageChanged(Language newLanguage)
     transportBar_.refreshLocalizedText();
     topBar_.refreshLocalizedText();
     arrangementView_.refreshLocalizedText();
+    trackPanel_.refreshAccessibilityLabels();
     pianoRoll_.refreshLocalizedText();
     if (auto* arrangement = processorRef_.getStandaloneArrangement())
         arrangement->setLanguage(newLanguage);
@@ -3731,10 +3769,10 @@ void OpenTuneAudioProcessorEditor::maybeStartOnboarding()
 // TransportBarComponent::Listener Implementation
 // ============================================================================
 
-void OpenTuneAudioProcessorEditor::applyTransportPlay()
+void OpenTuneAudioProcessorEditor::applyTransportPlay(std::optional<double> startPosition)
 {
     if (!processorRef_.isPlaying())
-        processorRef_.play();
+        processorRef_.play(startPosition);
     processorRef_.recordControlCall(OpenTuneAudioProcessor::DiagnosticControlCall::Play);
     transportBar_.setPlaying(processorRef_.isPlaying());
 }
@@ -3753,10 +3791,69 @@ void OpenTuneAudioProcessorEditor::applyTransportStop()
     transportBar_.setPlaying(processorRef_.isPlaying());
 }
 
-void OpenTuneAudioProcessorEditor::applyTransportSeek(double timeSeconds)
+void OpenTuneAudioProcessorEditor::applyTransportSeek(double timeSeconds, bool keyboardJump)
 {
     processorRef_.setPosition(timeSeconds);
     processorRef_.recordControlCall(OpenTuneAudioProcessor::DiagnosticControlCall::Seek);
+    if (!appPreferences_.getAccessibilityModeEnabled() || externalEditActive_ || projectOperationBusy_)
+        return;
+
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int track = arrangement->getActiveTrackId();
+    const auto placement = arrangement->nearestPlacementForSeek(track, timeSeconds);
+    if (placement == 0) {
+        if (keyboardJump)
+            a11y::announce(*this, Loc::format(LOC_RAW("Playhead {0}"), TimelineNavigation::formatTime(timeSeconds))
+                                   + ", " + describeTrack(track));
+        return;
+    }
+    if (keyboardJump && isWorkspaceView_) {
+        if (!openClipFromMenu({track, placement, arrangement->getTrackIdentity(track)}))
+            return;
+    } else if (arrangement->getSelectedPlacementId(track) != placement || !pianoRoll_.editedContentKey().isValid()) {
+        arrangementView_.selectSinglePlacement(track, placement);
+    }
+    if (keyboardJump && !pianoRoll_.hasKeyboardFocus(true))
+        pianoRoll_.grabKeyboardFocus();
+    pianoRoll_.focusNoteAtPlayhead(timeSeconds, keyboardJump);
+}
+
+void OpenTuneAudioProcessorEditor::jumpForKeyboard(double seconds)
+{
+    enableKeyboardTuning();
+    const double end = processorRef_.getStandaloneArrangement()->getProjectEndSeconds();
+    applyTransportSeek(juce::jlimit(0.0, end, seconds), true);
+}
+
+void OpenTuneAudioProcessorEditor::showGoToTimeDialog()
+{
+    const auto title = LOC_RAW("Go to time...");
+    const auto label = LOC_RAW("Time in seconds or minutes:seconds");
+    auto* dialog = new juce::AlertWindow(title, {}, juce::MessageBoxIconType::NoIcon, this);
+    dialog->addTextEditor("time", TimelineNavigation::formatTime(processorRef_.getPosition()), label);
+    dialog->addButton(LOC(kOK), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(LOC(kCancel), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    auto* field = dialog->getTextEditor("time");
+    field->setTitle(label);
+    field->onTextChange = [dialog, field] {
+        dialog->getButton(0)->setEnabled(TimelineNavigation::parseTime(field->getText()).has_value());
+    };
+    field->onReturnKey = [dialog] {
+        if (dialog->getButton(0)->isEnabled())
+            dialog->exitModalState(1);
+        else
+            a11y::announce(*dialog, LOC_RAW("Enter seconds or minutes:seconds, for example 1:20."));
+    };
+    field->onEscapeKey = [dialog] { dialog->exitModalState(0); };
+    const auto safeEditor = juce::Component::SafePointer<OpenTuneAudioProcessorEditor>(this);
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create([dialog, safeEditor](int result) {
+        if (result == 1 && safeEditor != nullptr && !safeEditor->projectOperationBusy_) {
+            if (const auto time = TimelineNavigation::parseTime(dialog->getTextEditorContents("time")))
+                safeEditor->jumpForKeyboard(*time);
+        }
+    }), true);
+    field->grabKeyboardFocus();
+    field->selectAll();
 }
 
 void OpenTuneAudioProcessorEditor::applyTransportPlayFromLastStart()
@@ -3812,7 +3909,10 @@ void OpenTuneAudioProcessorEditor::applyTimeSignature(int numerator, int denomin
 
 void OpenTuneAudioProcessorEditor::playRequested()
 {
-    applyTransportPlay();
+    if (!isWorkspaceView_ && !processorRef_.isPlaying() && appPreferences_.getAccessibilityModeEnabled())
+        applyTransportPlay(pianoRoll_.prepareKeyboardPlayback());
+    else
+        applyTransportPlay();
 }
 
 void OpenTuneAudioProcessorEditor::pauseRequested()
@@ -3910,6 +4010,7 @@ void OpenTuneAudioProcessorEditor::viewToggled(bool workspaceView)
     const bool preserveInitialF0View = !workspaceView && pianoRoll_.hasPendingInitialF0View();
 
     isWorkspaceView_ = workspaceView;
+    parameterPanel_.showNoteControls(!workspaceView && appPreferences_.getAccessibilityModeEnabled());
     arrangementView_.setVisible(isWorkspaceView_);
     pianoRoll_.setVisible(!isWorkspaceView_);
     overviewStrip_.setVisible(!isWorkspaceView_);
@@ -4357,6 +4458,252 @@ void OpenTuneAudioProcessorEditor::placementDoubleClicked(int trackId, int place
     applyPlacementSelectionPlan(std::move(*plan), false, false);
 }
 
+void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& ids)
+{
+    using namespace KeyboardTuningCommands;
+    ids.add(openNotes, importVocal, playPause, nextNote, previousNote);
+    for (int id = backFive; id <= resetTrackVolume; ++id)
+        ids.add(id);
+    for (int track = 0; track < MaxTracks; ++track)
+        ids.add(firstTrack + track);
+}
+
+void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::ApplicationCommandInfo& info)
+{
+    using namespace KeyboardTuningCommands;
+    if (const char* name = navigationName(id))
+        info.shortName = LOC_RAW(name);
+    else if (const char* name = trackMixName(id)) {
+        info.shortName = LOC_RAW(name);
+        const auto* arrangement = processorRef_.getStandaloneArrangement();
+        const int track = arrangement->getActiveTrackId();
+        if (id == toggleMute)
+            info.setTicked(arrangement->isTrackMuted(track));
+        if (id == toggleSolo)
+            info.setTicked(arrangement->isTrackSolo(track));
+    } else if (id == openNotes)
+        info.shortName = LOC_RAW("Open notes for keyboard tuning");
+    else if (id == importVocal)
+        info.shortName = LOC_RAW("Import vocal and open notes...");
+    else if (id == nextNote)
+        info.shortName = LOC_RAW("Next note");
+    else if (id == previousNote)
+        info.shortName = LOC_RAW("Previous note");
+    else if (id == playPause)
+        info.shortName = LOC(kPlayPause);
+    else if (juce::isPositiveAndBelow(id - firstTrack, MaxTracks)) {
+        const int track = id - firstTrack;
+        info.shortName = Loc::format(LOC(kTrackTarget), juce::String(track + 1));
+        info.setTicked(getStandaloneActiveTrack(processorRef_) == track);
+    }
+    info.setActive(!externalEditActive_ && !projectOperationBusy_);
+    const auto key = shortcut(id);
+    if (key.isValid())
+        info.addDefaultKeypress(key.getKeyCode(), key.getModifiers());
+}
+
+bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
+{
+    using namespace KeyboardTuningCommands;
+    if (externalEditActive_ || projectOperationBusy_ || isCurrentlyBlockedByAnotherModalComponent())
+        return false;
+    const auto id = invocation.commandID;
+    if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive() && !dismissOnboarding())
+        return false;
+    if (id == openNotes)
+        openNotesForKeyboard(true);
+    else if (id == nextNote || id == previousNote) {
+        enableKeyboardTuning();
+        if (isWorkspaceView_ || !pianoRoll_.editedContentKey().isValid()) {
+            if (!openNotesForKeyboard(false))
+                return true;
+        }
+        pianoRoll_.grabKeyboardFocus();
+        pianoRoll_.useAccessibleNoteControl(id == nextNote ? NoteControl::Next : NoteControl::Previous,
+                                            NoteParameter::PitchCent);
+    } else if (id == importVocal)
+        chooseAudioForImport(true);
+    else if (id == playPause)
+        playPauseToggleRequested();
+    else if (id == readPosition)
+        a11y::announce(*this, Loc::format(LOC_RAW("Playhead {0}"), TimelineNavigation::formatTime(processorRef_.getPosition())));
+    else if (id == goToTime)
+        showGoToTimeDialog();
+    else if (trackMixName(id) != nullptr)
+        performTrackMixCommand(id);
+    else if (id >= backFive && id <= forwardThirty) {
+        const double step = (id == backFive || id == forwardFive) ? 5.0 : 30.0;
+        const bool forward = id == forwardFive || id == forwardThirty;
+        jumpForKeyboard(processorRef_.getPosition() + (forward ? step : -step));
+    }
+    else if (juce::isPositiveAndBelow(id - firstTrack, MaxTracks))
+        selectKeyboardTrack(id - firstTrack);
+    else
+        return false;
+    return true;
+}
+
+void OpenTuneAudioProcessorEditor::performTrackMixCommand(juce::CommandID id)
+{
+    using namespace KeyboardTuningCommands;
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int track = arrangement->getActiveTrackId();
+    const double gain = arrangement->getTrackVolume(track);
+    const double step = juce::Decibels::decibelsToGain(1.0);
+    switch (id) {
+        case toggleMute: trackMuteToggled(track, !arrangement->isTrackMuted(track)); break;
+        case toggleSolo: trackSoloToggled(track, !arrangement->isTrackSolo(track)); break;
+        case lowerTrackVolume: trackVolumeChanged(track, static_cast<float>(gain / step)); break;
+        case raiseTrackVolume:
+            trackVolumeChanged(track, static_cast<float>(gain > 0.0 ? gain * step : 0.001));
+            break;
+        case resetTrackVolume: trackVolumeChanged(track, 1.0f); break;
+        default: break;
+    }
+    const double volume = arrangement->getTrackVolume(track);
+    const auto level = volume > 0.0
+        ? juce::String(juce::Decibels::gainToDecibels(volume, -200.0), 1) + " dB"
+        : LOC_RAW("Volume zero");
+    const auto mute = arrangement->isTrackMuted(track) ? LOC_RAW("Track muted") : LOC_RAW("Track unmuted");
+    const auto solo = arrangement->isTrackSolo(track) ? LOC_RAW("Track solo on") : LOC_RAW("Track solo off");
+    a11y::announce(*this, describeTrack(track) + ", " + level + ", " + mute + ", " + solo);
+    if (id != readTrackMix)
+        menuBar_.menuItemsChanged();
+}
+
+void OpenTuneAudioProcessorEditor::enableKeyboardTuning()
+{
+    if (!appPreferences_.getAccessibilityModeEnabled()) {
+        appPreferences_.setAccessibilityModeEnabled(true);
+        syncSharedAppPreferences();
+        menuBar_.menuItemsChanged();
+    }
+}
+
+bool OpenTuneAudioProcessorEditor::openNotesForKeyboard(bool announceClip)
+{
+    enableKeyboardTuning();
+    const auto entries = processorRef_.getStandaloneArrangement()->getClipMenuEntries();
+    if (entries.empty()) {
+        if (isImportInProgress_)
+            a11y::announce(*this, LOC_RAW("Importing audio..."));
+        else
+            chooseAudioForImport(true);
+        return false;
+    }
+
+    const int active = getStandaloneActiveTrack(processorRef_);
+    auto chosen = std::find_if(entries.begin(), entries.end(), [](const auto& clip) { return clip.isCurrent; });
+    if (chosen == entries.end())
+        chosen = std::find_if(entries.begin(), entries.end(), [active](const auto& clip) { return clip.key.trackId == active; });
+    if (chosen == entries.end())
+        chosen = entries.begin();
+    if (!openClipFromMenu(chosen->key))
+        return false;
+    if (announceClip) {
+        a11y::announce(pianoRoll_, Loc::format(LOC_RAW("Editing {0} on track {1}"), chosen->name,
+                                              juce::String(chosen->key.trackId + 1)));
+    }
+    return true;
+}
+
+juce::String OpenTuneAudioProcessorEditor::describeTrack(int track) const
+{
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int count = arrangement->getNumPlacements(track);
+    auto label = Loc::format(LOC(kTrackTarget), juce::String(track + 1));
+    label << ", " << (count == 0 ? LOC_RAW("Empty track")
+                                 : Loc::format(LOC_RAW("Clip count {0}"), juce::String(count)));
+    StandaloneArrangement::Placement first;
+    if (count > 0 && arrangement->getPlacementByIndex(track, 0, first) && first.name.isNotEmpty())
+        label << ", " << first.name;
+    return label;
+}
+
+void OpenTuneAudioProcessorEditor::selectKeyboardTrack(int track)
+{
+    if (track >= trackPanel_.getVisibleTrackCount())
+        trackPanel_.setVisibleTrackCount(track + 1);
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    auto clip = arrangement->getSelectedPlacementId(track);
+    if (clip == 0)
+        clip = arrangement->getPlacementId(track, 0);
+    if (clip != 0)
+        arrangementView_.selectSinglePlacement(track, clip);
+    else {
+        setWorkspaceFromCommand(true);
+        applyPlacementSelectionContext(track, 0);
+    }
+    menuBar_.menuItemsChanged();
+    a11y::announce(*this, describeTrack(track));
+}
+
+juce::PopupMenu OpenTuneAudioProcessorEditor::makeTrackMenu()
+{
+    juce::PopupMenu menu;
+    for (int track = 0; track < MaxTracks; ++track)
+        menu.addCommandItem(&keyboardCommands_, KeyboardTuningCommands::firstTrack + track, describeTrack(track));
+    return menu;
+}
+
+juce::PopupMenu OpenTuneAudioProcessorEditor::makeClipMenu()
+{
+    juce::PopupMenu menu;
+    const auto safeEditor = juce::Component::SafePointer<OpenTuneAudioProcessorEditor>(this);
+    const auto entries = processorRef_.getStandaloneArrangement()->getClipMenuEntries();
+    if (isImportInProgress_)
+        menu.addSectionHeader(LOC_RAW("Importing audio..."));
+    if (entries.empty()) {
+        if (isImportInProgress_)
+            return menu;
+        menu.addItem(LOC_RAW("No clips. Import audio..."), [safeEditor] {
+            if (safeEditor != nullptr)
+                safeEditor->importAudioRequested();
+        });
+        return menu;
+    }
+
+    int previousTrack = -1;
+    int ordinal = 0;
+    for (const auto& entry : entries) {
+        if (entry.key.trackId != previousTrack) {
+            ordinal = 0;
+            previousTrack = entry.key.trackId;
+        }
+        auto label = Loc::format(LOC(kTrackTarget), juce::String(entry.key.trackId + 1));
+        label << ", " << LOC(kClip) << " " << juce::String(++ordinal);
+        if (entry.name.isNotEmpty())
+            label << ", " << entry.name;
+        label << ", " << Loc::format(LOC_RAW("start {0} s, length {1} s"),
+                                     juce::String(entry.startSeconds, 2), juce::String(entry.durationSeconds, 2));
+        menu.addItem(label, true, entry.isCurrent, [safeEditor, key = entry.key] {
+            if (safeEditor != nullptr)
+                safeEditor->openClipFromMenu(key);
+        });
+    }
+    return menu;
+}
+
+bool OpenTuneAudioProcessorEditor::openClipFromMenu(StandaloneArrangement::PlacementSelectionKey key)
+{
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int trackId = arrangement->findTrackIndexByIdentity(key.trackIdentity);
+    auto plan = planPlacementSelectionContext(trackId, key.placementId, true);
+    if (externalEditActive_ || projectOperationBusy_ || !plan
+        || !applyPlacementSelectionPlan(std::move(*plan), true, false)) {
+        ConfirmDialogContent::showMessage(this, LOC_RAW("Open clip in piano roll"),
+                                          LOC_RAW("Cannot open this clip. Reopen the clip list and try again."));
+        return false;
+    }
+    if (trackId >= trackPanel_.getVisibleTrackCount())
+        trackPanel_.setVisibleTrackCount(trackId + 1);
+    pianoRoll_.grabKeyboardFocus();
+    if (appPreferences_.getAccessibilityModeEnabled())
+        if (auto* handler = pianoRoll_.getAccessibilityHandler())
+            handler->grabFocus();
+    return true;
+}
+
 void OpenTuneAudioProcessorEditor::openSelectedPlacementInPianoRoll()
 {
     if (!isWorkspaceView_)
@@ -4375,6 +4722,12 @@ void OpenTuneAudioProcessorEditor::openSelectedPlacementInPianoRoll()
 // ============================================================================
 // PianoRollComponent::Listener Implementation
 // ============================================================================
+
+bool OpenTuneAudioProcessorEditor::playheadPositionPreviewRequested(double timeSeconds)
+{
+    processorRef_.setPosition(timeSeconds);
+    return false;
+}
 
 bool OpenTuneAudioProcessorEditor::playheadPositionChangeRequested(double timeSeconds)
 {
@@ -4652,6 +5005,7 @@ void OpenTuneAudioProcessorEditor::syncRecentProjectsToMenu()
 
 void OpenTuneAudioProcessorEditor::refreshAllUIFromProject()
 {
+    menuBar_.menuItemsChanged();
     juce::ScopedValueSetter<bool> applyingProjectUi(applyingLoadedProjectUi_, true);
 
     cancelPendingUpdate();

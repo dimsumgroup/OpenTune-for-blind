@@ -529,6 +529,7 @@ public:
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
 
     void applyTheme();
+    void refreshAccessibilityLabels();
 
     void addListener(Listener* listener);
     void removeListener(Listener* listener);

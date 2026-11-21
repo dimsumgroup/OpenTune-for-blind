@@ -321,6 +321,10 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
         for (int ch = 0; ch < chCount; ++ch)
             srcPtrs[ch] = dryScratch_.getReadPointer(ch);
 
+        if (!seg->hasWritten) {
+            seg->anchorHostSample = blockStart;
+            seg->hasWritten = true;
+        }
         seg->window.writeAt(seg->windowOffset(blockStart), srcPtrs, chCount, numSamples);
 
         if (extendLastSpan) {
@@ -332,10 +336,6 @@ void CaptureSession::processBlock(juce::AudioBuffer<float>& buffer,
             seg->numSpans.store(curSpans + 1, std::memory_order_release);
         }
 
-        if (!seg->hasWritten) {
-            seg->anchorHostSample = blockStart;
-            seg->hasWritten = true;
-        }
         seg->minHostSample = newMin;
         seg->maxHostSampleExclusive = newMax;
 
@@ -791,9 +791,29 @@ std::vector<SegmentInfo> CaptureSession::listEditedSegments() const
     return result;
 }
 
+bool CaptureSession::pinDisplaySegment(uint64_t id)
+{
+    if (id != 0) {
+        const auto* seg = findSegmentByContentKey({DomainKind::RegularVST3Capture, id, 0});
+        if (seg == nullptr || seg->getState() != SegmentState::Edited)
+            return false;
+    }
+    pinnedDisplaySegmentId_ = id;
+    return true;
+}
+
 bool CaptureSession::resolveDisplaySegment(double hostTimeSeconds, SegmentInfo& out) const
 {
     std::lock_guard<std::mutex> lock(mutableMutex_);
+    if (pinnedDisplaySegmentId_ != 0) {
+        for (const auto& seg : mutableSegments_) {
+            if (seg->contentKey.objectId == pinnedDisplaySegmentId_
+                && seg->getState() == SegmentState::Edited) {
+                out = makeSegmentInfo(*seg);
+                return true;
+            }
+        }
+    }
     for (auto it = mutableSegments_.rbegin(); it != mutableSegments_.rend(); ++it) {
         const auto& seg = **it;
         if (seg.getState() == SegmentState::Edited
@@ -1088,12 +1108,13 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
     }
     merged.resize(static_cast<size_t>(mergedCount));
 
-    if (merged.empty()) {
+    if (merged.empty() || observedPeak == 0.0f) {
+        emptyCaptureNotice_ = true;
         dropPending();
         return true;
     }
 
-    bool reusedPendingSegment = false;
+    std::vector<std::pair<int64_t, int64_t>> newRanges;
     std::vector<ContentKey> newKeys;
     newKeys.reserve(merged.size());
     for (const auto& interval : merged) {
@@ -1104,11 +1125,16 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
         auto pcm = std::make_shared<juce::AudioBuffer<float>>(pending.captureChannels, count);
         pending.window.readRange(pending.windowOffset(interval.start), *pcm, 0, count);
 
+        // A rewind can overwrite earlier nonzero samples with silence. Check the
+        // final PCM of each continuous range before it can replace previous edits.
+        if (pcm->getMagnitude(0, count) == 0.0f)
+            continue;
+
+        newRanges.emplace_back(interval.start, interval.end);
         CaptureSegment* target = nullptr;
-        if (!reusedPendingSegment) {
+        if (newKeys.empty()) {
             // First range reuses the pending segment (preserves the original ContentKey).
             target = &pending;
-            reusedPendingSegment = true;
         } else {
             auto newSeg = std::make_shared<CaptureSegment>();
             const uint64_t newId = nextId();
@@ -1144,6 +1170,12 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
         newKeys.push_back(target->contentKey);
     }
 
+    if (newKeys.empty()) {
+        emptyCaptureNotice_ = true;
+        dropPending();
+        return true;
+    }
+
     // The window and span metadata are baked into the published segments — free them.
     pending.window.release();
     std::vector<CapturedSpan>().swap(pending.spans);
@@ -1151,11 +1183,6 @@ bool CaptureSession::finalizePendingCapture(CaptureSegment& pending)
     // New take fully finalized: trim/split pre-existing segments overlapped by the
     // published host ranges. Old keys leave the published set on tick()'s single
     // view publication and are retired via pendingRetireKeys_.
-    std::vector<std::pair<int64_t, int64_t>> newRanges;
-    newRanges.reserve(merged.size());
-    for (const auto& interval : merged)
-        newRanges.emplace_back(interval.start, interval.end);
-
     trimOverlappedSegments(newRanges, newKeys);
 
     return true;
@@ -1215,6 +1242,8 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                 continue;
             }
             if (remaining.empty()) {
+                if (pinnedDisplaySegmentId_ == seg->contentKey.objectId)
+                    pinnedDisplaySegmentId_ = 0;
                 it = mutableSegments_.erase(it);
                 continue;
             }
@@ -1261,6 +1290,8 @@ void CaptureSession::trimOverlappedSegments(const std::vector<std::pair<int64_t,
                 action.pieces.push_back(std::move(piece));
             }
 
+            if (pinnedDisplaySegmentId_ == seg->contentKey.objectId)
+                pinnedDisplaySegmentId_ = action.pieces.empty() ? 0 : action.pieces.front().segment->contentKey.objectId;
             if (!action.pieces.empty()) {
                 if (activeDisplaySegmentId_ == seg->contentKey.objectId)
                     activeDisplaySegmentId_ = action.pieces.front().segment->contentKey.objectId;

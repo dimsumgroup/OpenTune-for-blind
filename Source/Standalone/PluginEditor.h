@@ -70,6 +70,7 @@ struct ImportDropTarget {
 };
 
 class OpenTuneAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                      public juce::ApplicationCommandTarget,
                                       public TimelineOverviewComponent::Listener,
                                       public ParameterPanel::Listener,
                                       public MenuBarComponent::Listener,
@@ -165,6 +166,7 @@ public:
 
     // PianoRollComponent::Listener
     bool playheadPositionChangeRequested(double timeSeconds) override;
+    bool playheadPositionPreviewRequested(double timeSeconds) override;
     void playPauseToggleRequested() override;
     void stopPlaybackRequested() override;
     bool pointerShortcutRequested(KeyShortcutConfig::ShortcutId id) override;
@@ -215,10 +217,12 @@ private:
     bool setTrackMix(int trackId, std::optional<bool> muted, std::optional<bool> solo,
                      std::optional<double> volumeLinear, std::optional<std::uint32_t> colourRgb);
     void syncTrackMixToPanel();
-    void applyTransportPlay();
+    void applyTransportPlay(std::optional<double> startPosition = std::nullopt);
     void applyTransportPause();
     void applyTransportStop();
-    void applyTransportSeek(double timeSeconds);
+    void applyTransportSeek(double timeSeconds, bool keyboardJump = false);
+    void jumpForKeyboard(double seconds);
+    void showGoToTimeDialog();
     void applyTransportPlayFromLastStart();
     void applyTransportPauseAtLastStart();
     void applyLoopEnabled(bool enabled);
@@ -232,6 +236,18 @@ private:
     void applyUiZoomIfNeeded();
     // §5.1：挂入默认 StandaloneFilterWindow 且 peer 可用后，按 OpenTune.settings 恢复外层窗口几何（仅一次）。
     void restoreStandaloneWindowGeometryOnce();
+    juce::ApplicationCommandTarget* getNextCommandTarget() override { return nullptr; }
+    void getAllCommands(juce::Array<juce::CommandID>& ids) override;
+    void getCommandInfo(juce::CommandID id, juce::ApplicationCommandInfo& info) override;
+    bool perform(const InvocationInfo& invocation) override;
+    void enableKeyboardTuning();
+    bool openNotesForKeyboard(bool announceClip);
+    void selectKeyboardTrack(int track);
+    void performTrackMixCommand(juce::CommandID id);
+    juce::String describeTrack(int track) const;
+    juce::PopupMenu makeTrackMenu();
+    juce::PopupMenu makeClipMenu();
+    bool openClipFromMenu(StandaloneArrangement::PlacementSelectionKey key);
     void showPreferencesDialog();
     void syncSharedAppPreferences();
     void syncTrackColorsToPanel();
@@ -248,8 +264,9 @@ private:
     void launchOpenProjectChooser(bool discardUnsaved = false);
     void saveProjectAsThenOpenProject();
     void playFromStartToggleRequested();  // 播放/暂停并回到起始位置
+    void chooseAudioForImport(bool openNotes);
     void importAudioFileToTrack(int trackId, const juce::File& file,
-                                std::optional<double> timelineStartSeconds = std::nullopt);
+                                std::optional<double> timelineStartSeconds = std::nullopt, bool openNotes = false);
     StandaloneMediaOperations::ImportCommitResult commitImportedAudio(
         OpenTuneAudioProcessor::PreparedImport&& prepared,
         const StandaloneMediaOperations::ImportPlacementRequest& request,
@@ -304,6 +321,7 @@ private:
     int appliedUiZoomPercent_ = 100;
 
     // Main GUI Components
+    juce::ApplicationCommandManager keyboardCommands_;
     MenuBarComponent menuBar_;
     TransportBarComponent transportBar_;
     TopBarComponent topBar_;
@@ -329,6 +347,7 @@ private:
         StandaloneMediaOperations::ImportPlacementRequest placementRequest;
         juce::File file;
         int batchId{0};
+        bool openNotesAfterImport{false};
     };
     std::vector<PendingImport> importQueue_;
     std::unordered_map<int, double> importBatchNextStartSeconds_;

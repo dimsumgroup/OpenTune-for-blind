@@ -1,0 +1,161 @@
+#include "Standalone/UI/PianoRoll/PianoRollTimeMap.h"
+#include "Standalone/UI/PianoRoll/PianoRollToolHandler.h"
+#include "ContentEditCommandsStub.h"
+#include <cmath>
+#include <cstdio>
+
+using namespace OpenTune;
+
+int main()
+{
+    using Event = PianoRollToolHandler::KeyboardNoteEvent;
+    auto snapshot = std::make_shared<EditableContentSnapshot>();
+    snapshot->pitchCurve = std::make_shared<PitchCurveSnapshot>(
+        std::vector<float>(300, 440.0f), std::vector<float>(300, 1.0f),
+        std::vector<PitchCorrectionSegment>{}, 441, 44100.0);
+    snapshot->timeGrid = TimeGridSnapshot::makeIdentity(3.0);
+    uint64_t revision = 5;
+    int commits = 0, failures = 0;
+    bool allowCommit = true;
+    Event event = Event::NoNotes;
+    float volume = 0;
+    InteractionState state;
+    TestSupport::ContentEditCommandsStub commands;
+    const auto check = [&](bool ok, const char* label) {
+        if (!ok) { ++failures; std::fprintf(stderr, "FAIL %s\n", label); }
+    };
+    const auto close = [](double a, double b) { return std::abs(a - b) < 0.00015; };
+    {
+        const auto grid = TimeGridSnapshot::makeFromHandles({
+            {1, 0.0, 0.0, HandleKind::ClipStart}, {2, 2.0, 3.0, HandleKind::UserAdded},
+            {3, 6.0, 6.0, HandleKind::ClipEnd}
+        });
+        // The clip begins at project time 20 but is trimmed to start at output time 1.
+        const PianoRollTimeMap map({20.0, 4.0, 1.0, 4.0}, *grid, {});
+        std::vector<Note> notes(4);
+        notes[0].startTime = 2.0; notes[0].endTime = 2.5;
+        notes[1].startTime = 0.25; notes[1].endTime = 1.5;
+        notes[2].startTime = 0.1; notes[2].endTime = 0.2;
+        notes[3].startTime = 5.5; notes[3].endTime = 5.8;
+        check(map.selectedPlaybackStart(notes, {0}) == 22.0, "play from focused warped note on project timeline");
+        check(map.selectedPlaybackStart(notes, {0, 1}) == 20.0, "play from first audible part of group");
+        check(!map.selectedPlaybackStart(notes, {2, 3, -1, 10}), "trimmed or stale notes do not seek to zero");
+        check(!map.selectedPlaybackStart(notes, {}), "no selected note keeps current playhead");
+        check(map.nearestPlayableNote(notes, 22.1, -1) == 0, "seek lands on warped note in moved clip");
+        check(map.nearestPlayableNote(notes, 20.0, -1) == 1, "seek lands on partly trimmed note");
+        check(map.nearestPlayableNote(notes, 1.0, -1) == 1, "rest before clip chooses first audible note");
+        check(map.nearestPlayableNote(notes, 200.0, -1) == 0, "rest after clip chooses last audible note");
+        notes[1].endTime = notes[0].startTime;
+        check(map.nearestPlayableNote(notes, 22.0, 1) == 0, "shared boundary selects new syllable");
+        notes[1].endTime = 2.4;
+        check(map.nearestPlayableNote(notes, 22.1, 0) == 0, "overlap retains already selected note");
+        check(map.nearestPlayableNote({}, 22.1, -1) == -1, "empty content clears the note target");
+    }
+    PianoRollToolHandler::Context c{};
+    c.getState = [&]() -> auto& { return state; };
+    c.getCommittedNotes = [&]() -> const auto& { return snapshot->notes; };
+    c.getDisplayNotes = c.getCommittedNotes;
+    c.getAudioEditingScheme = [] { return AudioEditingScheme::Scheme::NotesPrimary; };
+    c.getEditableContentSnapshot = [&] { return snapshot; };
+    c.getActiveContentTimeGrid = [&] { return snapshot->timeGrid; };
+    c.getF0Timeline = [] { return F0Timeline(441, 44100, 300); };
+    c.getNotesRevision = [&] { return revision; };
+    c.getRetuneSpeed = [] { return 0.5f; };
+    c.getNoteDraft = [&]() -> auto& { return state.noteDraft; };
+    c.beginNoteDraft = [&] { state.noteDraft.expectedNotesRevision = revision; };
+    c.clearNoteDraft = [&] { state.noteDraft.clear(); };
+    c.setUndoDescription = [](juce::String) {};
+    c.notifyNoteOffsetChanged = [](size_t, float, float) {};
+    c.notifyKeyboardNote = [&](Event e, const auto&, int) { event = e; };
+    c.planNoteValueEdit = [&](const auto& notes, const auto& request) {
+        return commands.planNoteValueEdit(notes, request);
+    };
+    c.commitNoteCorrectionDraft = [&](uint64_t expected, const auto& updated, F0FrameRange range) {
+        if (!allowCommit || range.isEmpty() || expected != revision) return false;
+        snapshot->notes = updated;
+        ++revision;
+        ++commits;
+        return true;
+    };
+    c.planNoteCorrection = [](const auto&, F0FrameRange range) {
+        ContentNoteCorrectionPlan plan;
+        plan.affectedRange = range;
+        return std::optional<ContentNoteCorrectionPlan>(std::move(plan));
+    };
+    c.commitNoteResize = [&](uint64_t expected, int index, NoteResizeEdge edge, double time,
+                             double minimum, const auto&, F0FrameRange, juce::String) {
+        if (expected != revision) return false;
+        snapshot->notes = planNoteResizeEdit(snapshot->notes, index, edge, time, minimum).afterNotes;
+        ++revision; ++commits;
+        return true;
+    };
+    c.commitScissorsNotes = [&](const auto& notes, juce::String) {
+        snapshot->notes = notes; ++commits; ++revision; return true;
+    };
+    c.editVolumeEnvelopeRegions = [&](const auto& indices, uint64_t expected, float step, juce::String) {
+        VolumeEnvelopeRegionEditResult result;
+        check(indices == std::vector<int>{1} && expected == revision, "volume target");
+        result.status = VolumeEnvelopeRegionEditStatus::Applied;
+        volume += step;
+        ++commits;
+        return result;
+    };
+    PianoRollToolHandler handler(std::move(c));
+    const auto use = [&](NoteControl action, NoteParameter param = NoteParameter::PitchCent, int steps = 1) {
+        handler.useNoteControl(action, param, steps);
+    };
+    use(NoteControl::Increase);
+    check(event == Event::NoNotes && commits == 0, "empty clip");
+    Note earlier;
+    earlier.startTime = 0.3; earlier.endTime = 0.7;
+    earlier.pitch = earlier.originalPitch = 440.0f;
+    earlier.retuneSpeed = 0.5f;
+    Note later = earlier;
+    later.startTime = 1.2; later.endTime = 1.8;
+    snapshot->notes = {later, earlier};
+    use(NoteControl::Increase);
+    check(event == Event::NoSelection && commits == 0, "no target");
+    use(NoteControl::Next);
+    check(state.noteSelection.selectedIndices == std::vector<int>{1}, "first in time");
+    use(NoteControl::Increase);
+    check(commits == 1 && close(snapshot->notes[1].pitchOffset, 0.01), "one cent");
+    use(NoteControl::Increase, NoteParameter::PitchTenCents, 3);
+    check(commits == 2 && close(snapshot->notes[1].pitchOffset, 0.31), "one drag commits thirty cents once");
+    use(NoteControl::Decrease, NoteParameter::PitchSemitone);
+    check(close(snapshot->notes[1].pitchOffset, -0.69) && snapshot->notes[0].pitchOffset == 0, "semitone");
+    use(NoteControl::Increase, NoteParameter::Modulation, 3);
+    check(close(snapshot->notes[1].retuneSpeed, 0.53) && event == Event::ModulationChanged, "modulation");
+    use(NoteControl::Decrease, NoteParameter::Drift);
+    check(close(snapshot->notes[1].pitchDriftScale, earlier.pitchDriftScale - 0.01), "drift");
+    use(NoteControl::Decrease, NoteParameter::Volume, 2);
+    check(close(volume, -0.2) && event == Event::VolumeChanged, "volume");
+    use(NoteControl::Increase, NoteParameter::StartTime, 2);
+    check(close(snapshot->notes[1].startTime, 0.32), "start");
+    use(NoteControl::Decrease, NoteParameter::EndTime);
+    check(close(snapshot->notes[1].endTime, 0.69), "end");
+    use(NoteControl::Audition);
+    check(event == Event::AuditionRequested, "audition");
+    use(NoteControl::Next);
+    check(state.noteSelection.selectedIndices == std::vector<int>{0}, "next in time");
+    use(NoteControl::Previous);
+    check(state.noteSelection.selectedIndices == std::vector<int>{1}, "previous in time");
+    const int before = commits;
+    allowCommit = false;
+    use(NoteControl::Increase);
+    check(commits == before && event == Event::EditFailed && close(snapshot->notes[1].pitchOffset, -0.69), "stale edit");
+    state.noteSelection.setFromIndices({0, 1}, 2);
+    use(NoteControl::Increase);
+    check(event == Event::SingleNoteNeeded && commits == before, "multiple targets");
+    handler.selectAccessibleNote(0);
+    check(event == Event::Selected && state.noteSelection.selectedIndices == std::vector<int>{0}, "row activation");
+    allowCommit = true;
+    handler.selectAccessibleNote(1);
+    use(NoteControl::OriginalPitch);
+    check(close(snapshot->notes[1].pitchOffset, 0.0), "restore sung pitch");
+    use(NoteControl::Split);
+    check(snapshot->notes.size() == 3 && event == Event::SplitInHalf, "split");
+    use(NoteControl::Merge);
+    check(snapshot->notes.size() == 2 && event == Event::Merged, "merge");
+    if (!failures) std::puts("Accessible note controls passed");
+    return failures ? 1 : 0;
+}

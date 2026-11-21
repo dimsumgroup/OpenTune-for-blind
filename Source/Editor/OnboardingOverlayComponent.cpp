@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "../Utils/ScreenReaderAnnouncer.h"
+
 namespace OpenTune {
 namespace {
 const char* kTitle = "Choose your editing workflow";
@@ -84,6 +86,7 @@ void OnboardingOverlayComponent::start()
         button->setVisible(false);
     updateLayout();
     toFront(false);
+    setTitle(text(kTitle));
     grabKeyboardFocus();
     showWorkflowChoice();
 }
@@ -94,7 +97,7 @@ void OnboardingOverlayComponent::showWorkflowChoice()
     const auto other = isOpenDyne() ? AudioEditingScheme::Scheme::CorrectedF0Primary : AudioEditingScheme::Scheme::NotesPrimary;
     juce::Component::SafePointer<OnboardingOverlayComponent> safeThis(this);
     auto* content = new ConfirmDialogContent(
-        text(kTitle), text(kMessage),
+        text(kTitle), text(kMessage) + " " + text("In File, turn on Accessibility mode for spoken notes and keyboard editing."),
         { { text(isOpenDyne() ? kOpenDyne : kOpenTune), [safeThis, current] { if (safeThis != nullptr) safeThis->chooseScheme(current); }, true },
           { text(isOpenDyne() ? kOpenTune : kOpenDyne), [safeThis, other] { if (safeThis != nullptr) safeThis->chooseScheme(other); } },
           { text(kLater), [safeThis] { if (safeThis != nullptr) safeThis->finish(); } } },
@@ -161,8 +164,11 @@ void OnboardingOverlayComponent::setStep(Step step)
     {
         showEditingView_(step_ == Step::TrackView);
     }
+    const bool alreadyFocused = hasKeyboardFocus(false);
     updateStepGeometry();
     grabKeyboardFocus();
+    if (alreadyFocused)
+        a11y::announce(*this, getTitle());
 }
 
 void OnboardingOverlayComponent::nextStep()
@@ -245,7 +251,7 @@ juce::String OnboardingOverlayComponent::stepBody() const
         case Step::Edit: key = "Edit contains the editing history and undo or redo actions."; break;
         case Step::View: key = "View controls the visible editor and display settings."; break;
         case Step::AudioEntry: key = environment_ == Environment::Standalone ? "Import a file, or double-click a clip. The audio appears in the track view." : (environment_ == Environment::Ara ? "Select a host region to read its audio. Playback remains controlled by the host." : "Click Read Audio, start host playback, then click again to end capture."); break;
-        case Step::TrackView: key = "Track view shows imported audio clips. Double-click a clip to enter the piano roll editor."; break;
+        case Step::TrackView: key = "Double-click a clip, or choose Open clip in piano roll from the File menu."; break;
         case Step::PianoRoll: key = isOpenDyne() ? "Waveform blobs, pitch, curves and the time ruler are shown here. Empty content reads: Import or read audio first." : "Keys, notes, pitch curves and the time ruler are shown here. Empty content reads: Import or read audio first."; break;
         case Step::Select: key = "Select notes or waveform blobs before editing them."; break;
         case Step::OtDrawNote: key = "Draw Note creates and edits note objects."; break;
@@ -300,6 +306,10 @@ void OnboardingOverlayComponent::updateLayout() { setBounds(contentRoot_.getLoca
 
 void OnboardingOverlayComponent::refreshLanguage()
 {
+    if (active_ && choiceResolved_)
+        setTitle(juce::String(stepIndex() + 1) + " / " + juce::String(stepCount())
+                 + ". " + stepTitle() + ". " + stepBody());
+    previousButton_.setEnabled(step_ != Step::File);
     previousButton_.setButtonText(text(kPrevious));
     nextButton_.setButtonText(step_ == Step::Help ? text(kFinish) : text(kNext));
     exitButton_.setButtonText(text(kExit)); repaint();

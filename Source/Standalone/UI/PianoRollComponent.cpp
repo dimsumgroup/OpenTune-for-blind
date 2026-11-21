@@ -87,13 +87,27 @@ public:
         {
         public:
             explicit Handler(NoteAccessibilityItem& item)
-                : juce::AccessibilityHandler(item, juce::AccessibilityRole::listItem), item_(item) {}
+                : juce::AccessibilityHandler(item, juce::AccessibilityRole::listItem,
+                      juce::AccessibilityActions()
+#if JucePlugin_Build_Standalone
+                          .addAction(juce::AccessibilityActionType::focus, [&item] {
+                              if (!item.isSelected())
+                                  if (auto* tools = item.owner_.getToolHandler())
+                                      tools->selectAccessibleNote(item.noteIndex_);
+                          })
+#endif
+                          .addAction(juce::AccessibilityActionType::press, [&item] {
+                          if (auto* tools = item.owner_.getToolHandler()) {
+                              item.owner_.grabKeyboardFocus();
+                              tools->selectAccessibleNote(item.noteIndex_);
+                          }
+                      })), item_(item) {}
 
             juce::String getTitle() const override { return item_.accessibilityTitle(); }
 
             juce::AccessibleState getCurrentState() const override
             {
-                auto state = juce::AccessibilityHandler::getCurrentState().withSelectable();
+                auto state = juce::AccessibilityHandler::getCurrentState().withSelectable().withAccessibleOffscreen();
                 return item_.isSelected() ? state.withSelected() : state;
             }
 
@@ -828,6 +842,14 @@ juce::Path makeToolIcon(ToolId id) {
 
 bool PianoRollComponent::keyStateChanged(bool isKeyDown)
 {
+#if JucePlugin_Build_Standalone
+    if (listeningToggleKey_ && !juce::KeyPress::isKeyCurrentlyDown(listeningToggleKey_))
+        listeningToggleKey_ = 0;
+    if (heldPitch_ && !juce::KeyPress::isKeyCurrentlyDown(heldPitch_->keyCode)) {
+        finishHeldPitch(hasKeyboardFocus(true) && isShowing());
+        return true;
+    }
+#endif
     // The Applications (menu) key never reaches keyPressed in JUCE.
     if (accessibilityModeEnabled() && applicationsKey_.pressedNow() && isKeyDown) {
         showToolMenuFromKeyboard();
@@ -1298,6 +1320,13 @@ void PianoRollComponent::applyAccessibilityMode()
     syncNoteAccessibilityItems();
 
     if (!enabled) {
+#if JucePlugin_Build_Standalone
+        finishHeldPitch(false);
+        phraseLoop_.reset();
+        explicitSeekAnchor_.reset();
+        awaitingSeekNotes_ = false;
+        quietTuning_ = false;
+#endif
         cancelPendingAudition();
         if (noteAudition_ != nullptr)
             noteAudition_->stop();
@@ -3728,6 +3757,12 @@ bool PianoRollComponent::setEditedContentAndProjection(ContentKey contentKey,
     if (!projectionChanged && !contentChanged && !activePlacementChanged && !curveChanged && !bufferChanged)
         return false;
 
+#if JucePlugin_Build_Standalone
+    if (projectionChanged) {
+        explicitSeekAnchor_.reset();
+        awaitingSeekNotes_ = false;
+    }
+#endif
     pendingSingleContentProjection_ = projection;
     explicitTimelineContentPlacements_ = false;
     applyEditedContent(contentKey, std::move(curve), std::move(buffer), sampleRate,
@@ -3775,6 +3810,14 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         pendingSeekHostWasPlaying_ = false;
     }
 
+#if JucePlugin_Build_Standalone
+    if (contentChanged || activePlacementChanged) {
+        explicitSeekAnchor_.reset();
+        awaitingSeekNotes_ = false;
+        finishHeldPitch(false);
+        phraseLoop_.reset();
+    }
+#endif
     if (contentChanged) {
         // 切换编辑目标：EQ 弹窗由选中组驱动，内容切换即失效
         closeEqPopup();
@@ -3966,6 +4009,9 @@ void PianoRollComponent::onNotesRevisionChanged()
     auto snap = readEditedSnapshot();
     uint64_t rev = snap ? snap->notesRevision : 0;
     if (rev == lastKnownNotesRevision_) return;
+#if JucePlugin_Build_Standalone
+    const bool firstNotes = cachedNotes_.empty() && snap && !snap->notes.empty();
+#endif
     lastKnownNotesRevision_ = rev;
     closeEqPopup();
     parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Cancel);
@@ -3973,6 +4019,10 @@ void PianoRollComponent::onNotesRevisionChanged()
     refreshEditedContentNotes();
     requestContentRedraw();
     parameterTargetDidChange();
+#if JucePlugin_Build_Standalone
+    if (firstNotes && isShowing() && !quietTuning_)
+        announceForAccessibility(LOC_RAW("Notes ready"));
+#endif
 }
 
 void PianoRollComponent::onPitchRevisionChanged()
@@ -4166,6 +4216,9 @@ bool PianoRollComponent::tryConsumeInitialF0View(ContentKey contentKey)
 
 void PianoRollComponent::onHeartbeatTick()
 {
+#if JucePlugin_Build_Standalone
+    tickListeningControls();
+#endif
 #if !JucePlugin_Build_Standalone
     // 终态收束先于可见性 guard：隐藏 PianoRoll 也能在 viewToggled 计算 preserve 前
     // 结算 Failed/Ready-无目标 的 pending；正常 Ready 定位仍需 isShowing/isVisible。
@@ -5143,7 +5196,17 @@ void PianoRollComponent::dispatchMouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+#if JucePlugin_Build_Standalone
+    const auto before = interactionState_.noteSelection.selectedIndices;
+    const auto epoch = playHeadState_.presentationEpoch.load();
+#endif
     toolHandler_->mouseDown(e);
+#if JucePlugin_Build_Standalone
+    const auto& selected = interactionState_.noteSelection.selectedIndices;
+    if (accessibilityModeEnabled() && selected.size() == 1 && selected != before
+        && epoch == playHeadState_.presentationEpoch.load())
+        seekToFocusedNote(getCommittedNotes(), selected.front());
+#endif
 }
 
 void PianoRollComponent::dispatchMouseDrag(const juce::MouseEvent& e) {
@@ -5944,7 +6007,267 @@ bool PianoRollComponent::handlePointerShortcut(const KeyShortcutConfig::KeyBindi
     return true;
 }
 
+#if JucePlugin_Build_Standalone
+void PianoRollComponent::focusLost(FocusChangeType cause)
+{
+    finishHeldPitch(false);
+    listeningToggleKey_ = 0;
+    juce::Component::focusLost(cause);
+}
+
+void PianoRollComponent::focusNoteAtPlayhead(double time, bool feedback)
+{
+    finishHeldPitch(false);
+    cancelPendingAudition();
+    if (noteAudition_) noteAudition_->stop();
+    explicitSeekAnchor_ = time;
+    if (phraseLoop_ && !phraseLoop_->contains(time))
+        phraseLoop_.reset();
+
+    const auto snap = readEditedSnapshot();
+    awaitingSeekNotes_ = snap && snap->notes.empty() && !snap->noteTopologyInitialized
+        && snap->originalF0State == OriginalF0State::Extracting;
+    pendingSeekFeedback_ = feedback;
+    if (!prepareNotesForNavigation(feedback))
+        return;
+    const auto projection = activeContentProjection();
+    if (!snap || !snap->timeGrid || !projection.isValid() || !toolHandler_)
+        return;
+    const auto& notes = getCommittedNotes();
+    const auto& selected = interactionState_.noteSelection.selectedIndices;
+    const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
+    const int index = map.nearestPlayableNote(notes, time, selected.size() == 1 ? selected.front() : -1);
+    if (index < 0) {
+        interactionState_.noteSelection.clear();
+        invalidateSelectionFeedback();
+        parameterTargetDidChange();
+        if (feedback) announceForAccessibility(LOC_RAW("No notes"));
+        return;
+    }
+    const juce::ScopedValueSetter<bool> following(followingPlayhead_, true);
+    toolHandler_->selectAccessibleNote(index);
+    const auto& current = getCommittedNotes();
+    if (feedback && juce::isPositiveAndBelow(index, static_cast<int>(current.size()))) {
+        if (!quietTuning_) {
+            auto message = Loc::format(LOC_RAW("Playhead {0}"), TimelineNavigation::formatTime(time));
+            message << ", " << describeKeyboardNote(current, index, NoteDetail::Navigation);
+            announceForAccessibility(message);
+        }
+        if (processor_ && !processor_->isPlaying())
+            auditionNote(current[static_cast<size_t>(index)]);
+    }
+}
+
+void PianoRollComponent::seekToFocusedNote(const std::vector<Note>& notes, int index)
+{
+    if (!processor_ || !juce::isPositiveAndBelow(index, static_cast<int>(notes.size())))
+        return;
+    const auto projection = activeContentProjection();
+    const auto snap = readEditedSnapshot();
+    if (!projection.isValid() || !snap || !snap->timeGrid)
+        return;
+    const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
+    const auto range = map.audibleNoteRange(notes[static_cast<size_t>(index)]);
+    if (!range.isEmpty()) {
+        explicitSeekAnchor_.reset();
+        awaitingSeekNotes_ = false;
+        if (phraseLoop_ && !phraseLoop_->contains(range.getStart()))
+            phraseLoop_.reset();
+        processor_->setPosition(range.getStart());
+    }
+}
+
+std::optional<double> PianoRollComponent::prepareKeyboardPlayback()
+{
+    if (heldPitch_)
+        finishHeldPitch(true);
+    else if (noteAudition_ != nullptr)
+        noteAudition_->stop();
+    cancelPendingAudition();
+    stopNotePitchAudition();
+    if (explicitSeekAnchor_)
+        return explicitSeekAnchor_;
+    if (phraseLoop_)
+        return phraseLoop_->getStart();
+    const auto snap = readEditedSnapshot();
+    const auto projection = activeContentProjection();
+    if (!snap || !snap->timeGrid || !projection.isValid())
+        return std::nullopt;
+    const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
+    return map.selectedPlaybackStart(snap->notes, interactionState_.noteSelection.selectedIndices);
+}
+
+void PianoRollComponent::finishHeldPitch(bool commit)
+{
+    if (!heldPitch_)
+        return;
+    const auto held = *heldPitch_;
+    heldPitch_.reset();
+    noteAudition_->stop();
+    if (!commit || held.content != editedContentKey_)
+        return;
+    const auto& indices = interactionState_.noteSelection.selectedIndices;
+    const auto snap = readEditedSnapshot();
+    if (indices.size() != 1 || indices.front() != held.index || !snap
+        || snap->notesRevision != held.notesRevision || snap->pitchRevision != held.pitchRevision)
+        return;
+    toolHandler_->useNoteControl(held.cents > 0 ? NoteControl::Increase : NoteControl::Decrease,
+                                 NoteParameter::PitchCent, std::abs(held.cents));
+}
+
+void PianoRollComponent::tickListeningControls()
+{
+    if (awaitingSeekNotes_ && explicitSeekAnchor_) {
+        const auto snap = readEditedSnapshot();
+        if (!snap || !snap->notes.empty() || snap->originalF0State != OriginalF0State::Extracting)
+            focusNoteAtPlayhead(*explicitSeekAnchor_, pendingSeekFeedback_);
+    }
+    if (phraseLoop_ && processor_ && processor_->isPlaying()
+        && processor_->getPosition() >= phraseLoop_->getEnd())
+        processor_->setPosition(phraseLoop_->getStart());
+
+    if (!heldPitch_)
+        return;
+    const auto& selected = interactionState_.noteSelection.selectedIndices;
+    if (!isShowing() || !hasKeyboardFocus(true) || lastKnownNotesRevision_ != heldPitch_->notesRevision
+        || lastKnownPitchRevision_ != heldPitch_->pitchRevision || selected.size() != 1
+        || selected.front() != heldPitch_->index) {
+        finishHeldPitch(false);
+        return;
+    }
+    if (!juce::KeyPress::isKeyCurrentlyDown(heldPitch_->keyCode)) {
+        finishHeldPitch(true);
+        return;
+    }
+    const double elapsed = juce::Time::getMillisecondCounterHiRes() - heldPitch_->pressedAtMs;
+    const int magnitude = 1 + static_cast<int>(std::clamp((elapsed - 250.0) / 32.0, 0.0, 1199.0));
+    heldPitch_->cents = heldPitch_->keyCode == 'L' ? magnitude : -magnitude;
+    noteAudition_->setLoopPitchRatio(heldPitch_->baseRatio * std::exp2(heldPitch_->cents / 1200.0f));
+}
+
+bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
+{
+    if (!accessibilityModeEnabled() || !processor_ || !toolHandler_ || pointerShortcutBinding_)
+        return false;
+    const int code = key.getKeyCode();
+    if (heldPitch_) {
+        if (code == heldPitch_->keyCode)
+            return true; // OS repeat is independent of the audible ramp.
+        if (code == 'I' && !key.getModifiers().isAnyModifierKeyDown()) {
+            auto notes = getCommittedNotes();
+            if (juce::isPositiveAndBelow(heldPitch_->index, static_cast<int>(notes.size()))) {
+                notes[static_cast<size_t>(heldPitch_->index)].pitchOffset += heldPitch_->cents / 100.0f;
+                announceForAccessibility(describeKeyboardNote(notes, heldPitch_->index, NoteDetail::Target));
+            }
+            return true;
+        }
+        if (matchesShortcut(KeyShortcutConfig::ShortcutId::PlayPause, key))
+            return false; // The shared play action commits the hold before playing the mix.
+        finishHeldPitch(false);
+        if (code == juce::KeyPress::escapeKey)
+            return true;
+    }
+    if (!key.getModifiers().isAnyModifierKeyDown() && getCommittedNotes().empty()
+        && (code == juce::KeyPress::rightKey || code == juce::KeyPress::leftKey)) {
+        useAccessibleNoteControl(code == juce::KeyPress::rightKey ? NoteControl::Next : NoteControl::Previous,
+                                 NoteParameter::PitchCent);
+        return true;
+    }
+    if (key.getModifiers().isAnyModifierKeyDown()
+        || (code != 'K' && code != 'L' && code != 'P' && code != 'Q' && code != 'B' && code != 'V'))
+        return false;
+    const auto scope = isOpenDyne() ? KeyShortcutConfig::kPianoRollOpenDyneScope : KeyShortcutConfig::kPianoRollOpenTuneScope;
+    if (KeyShortcutConfig::findShortcutForBinding(shortcutSettings_, {code, key.getModifiers()}, scope)
+            != KeyShortcutConfig::ShortcutId::Count)
+        return false;
+    if (code == 'Q' || code == 'B' || code == 'V') {
+        if (listeningToggleKey_ == code)
+            return true;
+        listeningToggleKey_ = code;
+    }
+    if (code == 'Q') {
+        quietTuning_ = !quietTuning_;
+        announceForAccessibility(quietTuning_ ? LOC_RAW("Quiet tuning on") : LOC_RAW("Quiet tuning off"));
+        return true;
+    }
+    if (code == 'V') {
+        if (toggleEditedTrackSolo)
+            toggleEditedTrackSolo();
+        return true;
+    }
+    if (code == 'P') {
+        useAccessibleNoteControl(NoteControl::Audition, NoteParameter::PitchCent);
+        return true;
+    }
+    if (code == 'B' && phraseLoop_) {
+        phraseLoop_.reset();
+        announceForAccessibility(LOC_RAW("Phrase loop off"));
+        return true;
+    }
+
+    parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Commit);
+    const auto& indices = interactionState_.noteSelection.selectedIndices;
+    const auto& notes = getCommittedNotes();
+    if (indices.empty() || (code != 'B' && indices.size() != 1)) {
+        toolHandler_->useNoteControl(NoteControl::Details, NoteParameter::PitchCent);
+        return true;
+    }
+    for (int index : indices)
+        if (!juce::isPositiveAndBelow(index, static_cast<int>(notes.size())))
+            return true;
+    if (code == 'B') {
+        auto start = notes[indices.front()].startTime;
+        auto end = notes[indices.front()].endTime;
+        for (int index : indices) {
+            start = std::min(start, notes[index].startTime);
+            end = std::max(end, notes[index].endTime);
+        }
+        explicitSeekAnchor_.reset();
+        phraseLoop_.emplace(std::max(0.0, sourceTimeToTimelineTime(start) - 0.25),
+                            sourceTimeToTimelineTime(end) + 0.25);
+        processor_->setPosition(phraseLoop_->getStart());
+        announceForAccessibility(LOC_RAW("Phrase loop on"));
+        return true;
+    }
+    if (code != 'K' && code != 'L')
+        return false;
+    const auto snap = readEditedSnapshot();
+    if (!snap || !snap->audioBuffer || snap->audioSampleRate <= 0.0 || !noteAudition_)
+        return true;
+    const auto& note = notes[indices.front()];
+    const double rate = snap->audioSampleRate;
+    const int start = juce::jlimit(0, snap->audioBuffer->getNumSamples(),
+                                   static_cast<int>(std::round(note.startTime * rate)));
+    const int length = std::min(snap->audioBuffer->getNumSamples() - start,
+                                static_cast<int>(std::round(note.getDuration() * rate)));
+    if (length < 2 || !(note.pitch > 0.0f)) {
+        announceForAccessibility(LOC_RAW("No playable note"));
+        return true;
+    }
+    const float anchor = note.originalPitch > 0.0f ? note.originalPitch : note.pitch;
+    const float baseRatio = static_cast<float>(snap->pitchShiftSettings.getPitchRatio())
+        * (note.pitch / anchor) * std::exp2(note.pitchOffset / 12.0f);
+    const int cents = code == 'L' ? 1 : -1;
+    if (processor_->isPlaying())
+        processor_->pause();
+    if (explicitSeekAnchor_)
+        seekToFocusedNote(notes, indices.front());
+    quietTuning_ = true;
+    cancelPendingAudition();
+    stopNotePitchAudition();
+    heldPitch_ = HeldPitch{editedContentKey_, snap->notesRevision, snap->pitchRevision,
+        indices.front(), code, cents, baseRatio, juce::Time::getMillisecondCounterHiRes()};
+    noteAudition_->play(*snap->audioBuffer, rate, start, length, editedContentKey_, true,
+                        baseRatio * std::exp2(cents / 1200.0f));
+    return true;
+}
+#endif
+
 bool PianoRollComponent::keyPressed(const juce::KeyPress& key) {
+#if JucePlugin_Build_Standalone
+    if (handleListeningShortcut(key))
+        return true;
+#endif
     // Shift+F10 opens what the right-click opens: the tool menu.
     if (accessibilityModeEnabled() && a11y::isContextMenuKey(key)) {
         showToolMenuFromKeyboard();
@@ -6047,6 +6370,12 @@ std::optional<PianoRollRenderer::ContentRenderItem> PianoRollComponent::buildCon
 
 void PianoRollComponent::visibilityChanged()
 {
+#if JucePlugin_Build_Standalone
+    if (!isShowing()) {
+        finishHeldPitch(false);
+        phraseLoop_.reset();
+    }
+#endif
     // When component becomes visible, automatically grab keyboard focus
     // This ensures user can use shortcuts (e.g., Ctrl+A to select all) without
     // manual click.
@@ -6551,6 +6880,18 @@ void PianoRollComponent::handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEv
         return;
 
     using Event = PianoRollToolHandler::KeyboardNoteEvent;
+#if JucePlugin_Build_Standalone
+    if (event == Event::Selected || event == Event::RangeSelected) {
+        if (followingPlayhead_)
+            return;
+        seekToFocusedNote(notes, index);
+        if (processor_ && processor_->isPlaying()) {
+            if (!quietTuning_)
+                announceForAccessibility(describeKeyboardNote(notes, index, NoteDetail::Navigation));
+            return;
+        }
+    }
+#endif
     switch (event) {
         case Event::NoNotes:
             announceForAccessibility(LOC_RAW("No notes"));
@@ -6560,11 +6901,25 @@ void PianoRollComponent::handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEv
             return;
         case Event::Selected:
             cancelPendingAudition();
+#if JucePlugin_Build_Standalone
+            if (quietTuning_) {
+                if (processor_ && !processor_->isPlaying() && juce::isPositiveAndBelow(index, static_cast<int>(notes.size())))
+                    auditionNote(notes[static_cast<size_t>(index)]);
+                return;
+            }
+#endif
             announceForAccessibility(describeKeyboardNote(notes, index, NoteDetail::Navigation));
             if (index >= 0 && index < static_cast<int>(notes.size()))
                 auditionNote(notes[static_cast<size_t>(index)]);
             return;
+        case Event::AuditionRequested:
+            scheduleAuditionAfterRender(index, true);
+            return;
         case Event::PitchMoved:
+#if JucePlugin_Build_Standalone
+            if (quietTuning_)
+                return;
+#endif
             // After a move only the new pitch matters; audio plays once the correction is re-rendered.
             announceForAccessibility(describeEditedSelection(notes, index, [this, &notes](int i) {
                 return describeKeyboardNote(notes, i, NoteDetail::Target);
@@ -6752,7 +7107,11 @@ void PianoRollComponent::auditionNote(const Note& note, const RenderCache* rende
         }
     }
 
+#if JucePlugin_Build_Standalone
+    noteAudition_->play(segment, sampleRate, 0, numSamples, editedContentKey_);
+#else
     noteAudition_->play(segment, sampleRate, 0, numSamples);
+#endif
 }
 
 // Same names as the tool buttons in the parameter panel (ParameterPanel).
@@ -6788,12 +7147,75 @@ juce::String PianoRollComponent::driftPercentText(const Note& note) const
     return juce::String::formatted("%+.0f%%", note.pitchDriftScale * 100.0f);
 }
 
-void PianoRollComponent::scheduleAuditionAfterRender(int noteIndex)
+bool PianoRollComponent::prepareNotesForNavigation(bool feedback)
+{
+    const auto snapshot = readEditedSnapshot();
+    if (!snapshot) {
+        if (feedback) announceForAccessibility(LOC_RAW("No audio segment selected"));
+        return false;
+    }
+    if (snapshot->notesRevision != lastKnownNotesRevision_ || (cachedNotes_.empty() && !snapshot->notes.empty()))
+        refreshEditedContentNotes();
+    if (snapshot->notes.empty() && !snapshot->noteTopologyInitialized) {
+        if (snapshot->originalF0State == OriginalF0State::Extracting) {
+            if (feedback) announceForAccessibility(LOC_RAW("Processing audio"));
+            return false;
+        }
+        if (snapshot->originalF0State == OriginalF0State::Ready && snapshot->pitchCurve
+            && !snapshot->pitchCurve->getOriginalF0().empty() && contentCommands_) {
+            if (!contentCommands_->generateNotesOnly(editedContentKey_, getCurrentAutoTuneParams())) {
+                if (feedback) announceForAccessibility(LOC_RAW("Could not generate notes"));
+                return false;
+            }
+            onNotesRevisionChanged();
+        }
+    }
+    return true;
+}
+
+void PianoRollComponent::useAccessibleNoteControl(NoteControl action, NoteParameter parameter)
+{
+    if (!isShowing() || !isEnabled() || !accessibilityModeEnabled() || toolHandler_ == nullptr)
+        return;
+
+    if ((action == NoteControl::Next || action == NoteControl::Previous) && !prepareNotesForNavigation(true))
+        return;
+    toolHandler_->useNoteControl(action, parameter);
+}
+
+std::function<void(int)> PianoRollComponent::beginNoteAdjustment(NoteParameter parameter)
+{
+    if (!isShowing() || !isEnabled() || !accessibilityModeEnabled() || toolHandler_ == nullptr)
+        return {};
+    parameterTargetWillChange(Listener::ParameterTargetChangePolicy::Commit);
+    const auto selected = interactionState_.noteSelection.selectedIndices;
+    if (selected.size() != 1) {
+        toolHandler_->useNoteControl(NoteControl::Details, parameter);
+        return {};
+    }
+    const auto key = editedContentKey_;
+    const auto revision = lastKnownNotesRevision_;
+    juce::Component::SafePointer<PianoRollComponent> panel(this);
+    return [panel, key, revision, selected, parameter](int steps) {
+        if (panel == nullptr || !panel->isShowing() || !panel->isEnabled()
+            || !panel->accessibilityModeEnabled() || steps == 0)
+            return;
+        if (panel->editedContentKey_ != key || panel->lastKnownNotesRevision_ != revision
+            || panel->interactionState_.noteSelection.selectedIndices != selected) {
+            panel->announceForAccessibility(LOC_RAW("Selection changed. Drag cancelled."));
+            return;
+        }
+        panel->toolHandler_->useNoteControl(steps > 0 ? NoteControl::Increase : NoteControl::Decrease,
+                                            parameter, std::abs(steps));
+    };
+}
+
+void PianoRollComponent::scheduleAuditionAfterRender(int noteIndex, bool explicitlyRequested)
 {
     if (!accessibilityModeEnabled())
         return;
     // The user can turn this off in Preferences > Editing.
-    if (appPreferences_ != nullptr && !appPreferences_->getNoteTransposePreviewEnabled()) {
+    if (!explicitlyRequested && appPreferences_ != nullptr && !appPreferences_->getNoteTransposePreviewEnabled()) {
         cancelPendingAudition();
         return;
     }

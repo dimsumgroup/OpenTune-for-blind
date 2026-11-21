@@ -1227,7 +1227,7 @@ void ArrangementViewComponent::prepareCoverageCompositeTiles()
     const auto fgSig = makeForegroundSignature();
     const double tileDuration = TimelineCompositeCache::kTileWidthPx / bgSig.pixelsPerSecond;
 
-    const int64_t firstTimeTile = std::max(0LL,
+    const int64_t firstTimeTile = std::max<int64_t>(0,
         static_cast<int64_t>(std::floor(tileCoverageStartSeconds_ / tileDuration)));
     const int64_t lastTimeTile = static_cast<int64_t>(
         std::floor((tileCoverageEndSeconds_ - 1e-9) / tileDuration));
@@ -2144,9 +2144,8 @@ void ArrangementViewComponent::mouseDown(const juce::MouseEvent& e)
     }
     else
     {
-        // Clicked on empty area — emit seek request and clear selection
+        // Clear the old selection before notifying the editor, which may select a note at the new time.
         const double newPosSeconds = juce::jmax(0.0, viewportXToAbsoluteTime(e.x));
-        listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         requestTransition_ = true;
         repaint();
 
@@ -2157,7 +2156,8 @@ void ArrangementViewComponent::mouseDown(const juce::MouseEvent& e)
         else
         {
             repaint();
-            }
+        }
+        listeners_.call([newPosSeconds](Listener& l) { l.playheadPositionChangeRequested(newPosSeconds); });
         return;
     }
 
@@ -3131,9 +3131,7 @@ void ArrangementViewComponent::commitEmptyPlacementSelection()
     commitEmptyPlacementSelection(getArrangementSelectionState());
 }
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-// OpenTune Control API hook: public selection commit, see Source/Control/README.md#hooks
-void ArrangementViewComponent::commitControlSelection(int trackId, uint64_t placementId)
+void ArrangementViewComponent::selectSinglePlacement(int trackId, uint64_t placementId)
 {
     // What a plain click does: on a clip that is not selected (mouseDown), or on an empty area (placementId 0).
     if (placementId == 0)
@@ -3148,7 +3146,6 @@ void ArrangementViewComponent::commitControlSelection(int trackId, uint64_t plac
     hasShiftAnchor_ = true;
     commitPlacementSelection(std::move(selection), PlacementSelectionKey{trackId, placementId});
 }
-#endif
 
 // ============================================================================
 // ViewMapper construction

@@ -237,6 +237,10 @@ public:
     /** GUI snapshot (message thread). */
     std::vector<SegmentInfo> listSegments() const;
     std::vector<SegmentInfo> listEditedSegments() const;
+    // Message-thread editing choice, shared across openings of this instance's editor.
+    uint64_t pinnedDisplaySegment() const noexcept { return pinnedDisplaySegmentId_; }
+    bool pinDisplaySegment(uint64_t id); // zero resumes following the host playhead
+    bool takeEmptyCaptureNotice() noexcept { return std::exchange(emptyCaptureNotice_, false); }
     bool resolveDisplaySegment(double hostTimeSeconds, SegmentInfo& out) const;
 
     // ─── Persistence (message thread) ──────────────────────────────────────
@@ -319,6 +323,8 @@ private:
     mutable std::mutex mutableMutex_;  // guards mutableSegments_, activeDisplaySegmentId_ + idCounter_
     std::vector<std::shared_ptr<CaptureSegment>> mutableSegments_;
     uint64_t activeDisplaySegmentId_ = 0;
+    uint64_t pinnedDisplaySegmentId_ = 0;
+    bool emptyCaptureNotice_ = false;
     uint64_t idCounter_ = 0;
 
     // Audio reads the raw immutable view through a bounded, lock-free snapshot.

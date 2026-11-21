@@ -859,7 +859,7 @@ bool PianoRollToolHandler::handleNoteArrowKey(const juce::KeyPress& key)
         }
         // Like mouse dragging: the arrows change whatever the current tool edits.
         if (modDrift)
-            adjustSelectedNotesModDriftByKeyboard(direction, ctrlShift);   // 5%, fine 1%
+            adjustSelectedNotesModDriftByKeyboard(direction, ctrlShift, currentTool_ == ToolId::PitchModulation);   // 5%, fine 1%
         else if (volume)
             adjustSelectedNotesVolumeByKeyboard(direction, ctrlShift);     // 1 dB, fine 0.1 dB
         else if (altOnly)
@@ -920,8 +920,16 @@ bool PianoRollToolHandler::handleNoteArrowKey(const juce::KeyPress& key)
         return true;
     }
 
-    if (!isHomeOrEnd && keyCode != juce::KeyPress::leftKey && keyCode != juce::KeyPress::rightKey)
+    if (!isHomeOrEnd && !leftOrRight)
         return false;
+    return navigateNotes(keyCode);
+}
+
+bool PianoRollToolHandler::navigateNotes(int keyCode)
+{
+    const auto& notes = committedNotes(ctx_);
+    const int noteCount = static_cast<int>(notes.size());
+    const bool isHomeOrEnd = keyCode == juce::KeyPress::homeKey || keyCode == juce::KeyPress::endKey;
 
     if (noteCount == 0) {
         notifyKeyboardNote(KeyboardNoteEvent::NoNotes, notes, -1);
@@ -1150,6 +1158,63 @@ void PianoRollToolHandler::extendSelectionByKeyboard(bool moveRight)
         ctx_.invalidateSelectionFeedback();
     finishParameterTargetChange(before);
     notifyKeyboardNote(KeyboardNoteEvent::RangeSelected, notes, keyboardRangeActive_);
+}
+
+void PianoRollToolHandler::selectAccessibleNote(int index)
+{
+    if (ctx_.parameterTargetWillChange)
+        ctx_.parameterTargetWillChange();
+    const auto& notes = committedNotes(ctx_);
+    if (index >= 0 && index < static_cast<int>(notes.size()))
+        selectNoteFromKeyboard(notes, index);
+}
+
+void PianoRollToolHandler::useNoteControl(NoteControl action, NoteParameter parameter, int steps)
+{
+    if (ctx_.parameterTargetWillChange)
+        ctx_.parameterTargetWillChange();
+    if (action == NoteControl::Previous || action == NoteControl::Next) {
+        navigateNotes(action == NoteControl::Next ? juce::KeyPress::rightKey : juce::KeyPress::leftKey);
+        return;
+    }
+
+    const auto& notes = committedNotes(ctx_);
+    const auto selected = collectSelectedNoteIndices(notes);
+    if (selected.size() != 1) {
+        const auto event = notes.empty() ? KeyboardNoteEvent::NoNotes
+                         : selected.empty() ? KeyboardNoteEvent::NoSelection : KeyboardNoteEvent::SingleNoteNeeded;
+        notifyKeyboardNote(event, notes, -1);
+        return;
+    }
+    if (action == NoteControl::Details || action == NoteControl::Audition) {
+        const auto event = action == NoteControl::Details ? KeyboardNoteEvent::Info : KeyboardNoteEvent::AuditionRequested;
+        notifyKeyboardNote(event, notes, selected.front());
+        return;
+    }
+
+    if (action == NoteControl::Split) {
+        splitSelectedNoteByKeyboard();
+        return;
+    }
+    if (action == NoteControl::Merge) {
+        mergeSelectedNoteWithNext();
+        return;
+    }
+    if (action == NoteControl::OriginalPitch) {
+        moveSelectedNotesPitchByKeyboard(0, false, true);
+        return;
+    }
+    const int direction = action == NoteControl::Increase ? steps : -steps;
+    switch (parameter) {
+        case NoteParameter::PitchCent:     moveSelectedNotesPitchByKeyboard(direction, true); break;
+        case NoteParameter::PitchTenCents: moveSelectedNotesPitchByKeyboard(10 * direction, true); break;
+        case NoteParameter::PitchSemitone: moveSelectedNotesPitchByKeyboard(100 * direction, true); break;
+        case NoteParameter::Modulation:
+        case NoteParameter::Drift:         adjustSelectedNotesModDriftByKeyboard(direction, true, parameter == NoteParameter::Modulation); break;
+        case NoteParameter::Volume:        adjustSelectedNotesVolumeByKeyboard(direction, true); break;
+        case NoteParameter::StartTime:
+        case NoteParameter::EndTime:       resizeSelectedNoteByKeyboard(parameter == NoteParameter::StartTime, direction); break;
+    }
 }
 
 void PianoRollToolHandler::selectNoteFromKeyboard(const std::vector<Note>& notes, int index)
@@ -1403,7 +1468,7 @@ bool PianoRollToolHandler::commitKeyboardNoteEdit(const std::vector<Note>& work,
 
 // Up/Down with the Pitch Modulation or Pitch Drift tool: 5% steps, 1% with Alt.
 // Values and their meaning match mouse dragging (dragNotePitch).
-void PianoRollToolHandler::adjustSelectedNotesModDriftByKeyboard(int direction, bool fine)
+void PianoRollToolHandler::adjustSelectedNotesModDriftByKeyboard(int direction, bool fine, bool modulation)
 {
     const auto& notes = committedNotes(ctx_);
     const auto selected = collectSelectedNoteIndices(notes);
@@ -1413,7 +1478,6 @@ void PianoRollToolHandler::adjustSelectedNotesModDriftByKeyboard(int direction, 
         return;
     }
 
-    const bool modulation = currentTool_ == ToolId::PitchModulation;
     const auto event = modulation ? KeyboardNoteEvent::ModulationChanged : KeyboardNoteEvent::DriftChanged;
     const float step = static_cast<float>(direction) * (fine ? 0.01f : 0.05f);
 

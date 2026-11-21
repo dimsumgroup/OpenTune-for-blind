@@ -152,6 +152,7 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     UIColors::applyTheme(appPreferences_.getState().shared.theme);
 
     menuBar_.addListener(this);
+    menuBar_.onSharedPreferencesChanged = [this] { syncSharedAppPreferences(); };
 
     // Undo/Redo 菜单项实时反映撤销栈状态
     menuBar_.canUndoQuery = [this]() { return processorRef_.getUndoManager().canUndo(); };
@@ -196,6 +197,8 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
         auto menuNames = menuBar_.getMenuBarNames();
         auto menu = menuBar_.getMenuForIndex(menuIndex, menuIndex < menuNames.size() ? menuNames[menuIndex]
                                                                                     : juce::String());
+        if (menuIndex == 0 && processorRef_.getCaptureSession() != nullptr)
+            menu.addSubMenu(LOC_RAW("Captured phrases"), makeCapturedPhrasesMenu());
         // Accessibility: open with the first item highlighted, so the first Enter works
         // (user test: NVDA read "Options" on open, but Enter did nothing until an arrow key).
         auto options = juce::PopupMenu::Options()
@@ -258,6 +261,12 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     contentRoot_.addAndMakeVisible(topBar_);
     contentRoot_.addAndMakeVisible(parameterPanel_);
     parameterPanel_.addListener(this);
+    parameterPanel_.onBeginNoteAdjustment = [this](NoteParameter parameter) {
+        return pianoRoll_.beginNoteAdjustment(parameter);
+    };
+    parameterPanel_.onNoteControl = [this](NoteControl action, NoteParameter parameter) {
+        pianoRoll_.useAccessibleNoteControl(action, parameter);
+    };
     parameterPanel_.onPitchGridModeChanged = [this](PitchGridMode mode) {
         if (auto* handler = pianoRoll_.getToolHandler())
             handler->setPitchGridMode(mode);
@@ -479,6 +488,7 @@ void OpenTuneAudioProcessorEditor::syncSharedAppPreferences()
     // EQ popup「以后不再提示」偏好直接注入（无中转层）
     pianoRoll_.setAppPreferences(&appPreferences_);
     pianoRoll_.applyAccessibilityMode();
+    parameterPanel_.showNoteControls(sharedPreferences.accessibilityModeEnabled);
 
     if (!appPreferences_.getNoteTransposePreviewEnabled())
         processorRef_.stopNotePitchAudition();
@@ -588,6 +598,9 @@ void OpenTuneAudioProcessorEditor::timerCallback()
         // Sync record button visual state
         using OpenTune::Capture::SessionState;
         const auto captureState = session->getGlobalState();
+        if (isShowing() && session->takeEmptyCaptureNotice())
+            a11y::announce(pianoRoll_, LOC_RAW("No audio captured. Play the vocal and try again."),
+                           a11y::SpeechQueue::keepAll);
         pianoRoll_.setTrackCaptureTint(captureState == SessionState::HasCapturing);
         if (captureState == SessionState::HasCapturing)
             transportBar_.setRecordButtonState(RecordButtonState::Capturing);
@@ -1549,6 +1562,39 @@ void OpenTuneAudioProcessorEditor::externalEditRequested()
                                                     && snapshot->audioBuffer->getNumSamples() > 0
                                                     ? LOC(kExternalEditUnavailable)
                                                     : LOC(kExternalEditNeedsAudio));
+}
+
+juce::PopupMenu OpenTuneAudioProcessorEditor::makeCapturedPhrasesMenu()
+{
+    juce::PopupMenu menu;
+    auto* session = processorRef_.getCaptureSession();
+    if (session == nullptr)
+        return menu;
+    const auto safeEditor = juce::Component::SafePointer<OpenTuneAudioProcessorEditor>(this);
+    const auto choose = [safeEditor](uint64_t id) {
+        if (safeEditor == nullptr)
+            return;
+        auto* current = safeEditor->processorRef_.getCaptureSession();
+        if (current == nullptr || !current->pinDisplaySegment(id)) {
+            a11y::announce(safeEditor->pianoRoll_, LOC_RAW("No audio segment selected"));
+            return;
+        }
+        safeEditor->syncContentProjectionToPianoRoll();
+        safeEditor->parameterPanel_.focusNextNote();
+    };
+    const auto pinned = session->pinnedDisplaySegment();
+    menu.addItem(LOC_RAW("Follow playhead"), true, pinned == 0, [choose] { choose(0); });
+    const auto segments = session->listEditedSegments();
+    if (segments.empty())
+        menu.addItem(1, LOC_RAW("No captures ready"), false);
+    for (const auto& segment : segments) {
+        const auto id = segment.contentKey.objectId;
+        const auto label = Loc::format(LOC_RAW("Capture {0}"), juce::String(static_cast<juce::int64>(id)))
+            + ", " + Loc::format(LOC_RAW("start {0} s, length {1} s"),
+                                 juce::String(segment.T_start, 2), juce::String(segment.durationSeconds, 2));
+        menu.addItem(label, true, pinned == id, [choose, id] { choose(id); });
+    }
+    return menu;
 }
 
 void OpenTuneAudioProcessorEditor::recordRequested()

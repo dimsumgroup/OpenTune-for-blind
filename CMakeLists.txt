@@ -35,7 +35,8 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     if("${CMAKE_OSX_ARCHITECTURES}" STREQUAL "x86_64;arm64"
             OR "${CMAKE_OSX_ARCHITECTURES}" STREQUAL "x86_64"
             OR "${CMAKE_OSX_ARCHITECTURES}" STREQUAL "arm64")
-        set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment target" FORCE)
+        set(OPENTUNE_MACOS_MINIMUM "12.0" CACHE STRING "Minimum macOS version supported by the supplied ONNX Runtime")
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${OPENTUNE_MACOS_MINIMUM}" CACHE STRING "Minimum macOS deployment target" FORCE)
     else()
         message(FATAL_ERROR
             "Unsupported macOS architectures '${CMAKE_OSX_ARCHITECTURES}'. Use x86_64;arm64, x86_64, or arm64.")
@@ -2283,7 +2284,8 @@ if(OPENTUNE_BUILD_TESTS)
     add_test(NAME StandaloneArrangementMoveTests COMMAND OpenTuneStandaloneArrangementMoveTests)
 
     foreach(standalone_edit_test IN ITEMS
-            NoteDraftTransactionTests ManualCorrectionTransactionTests StandaloneSourceLifetimeTests)
+            NoteDraftTransactionTests ManualCorrectionTransactionTests StandaloneSourceLifetimeTests AccessibleNoteControlTests
+            HeldVocalPreviewTests StandaloneClipNavigationTests)
         add_executable(OpenTune${standalone_edit_test}
             Tests/${standalone_edit_test}.cpp
             Tests/HeadlessEditorFactory.cpp)
@@ -2297,6 +2299,8 @@ if(OPENTUNE_BUILD_TESTS)
         endif()
         add_test(NAME ${standalone_edit_test} COMMAND OpenTune${standalone_edit_test})
     endforeach()
+    target_include_directories(OpenTuneAccessibleNoteControlTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
     target_include_directories(OpenTuneManualCorrectionTransactionTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
 

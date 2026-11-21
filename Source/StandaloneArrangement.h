@@ -201,6 +201,17 @@ public:
     float getTrackRmsDb(int trackId) const;
     bool setTrackRmsDb(int trackId, float rmsDb);
 
+    struct ClipMenuEntry {
+        PlacementSelectionKey key;
+        juce::String name;
+        double startSeconds;
+        double durationSeconds;
+        bool isCurrent;
+    };
+    std::vector<ClipMenuEntry> getClipMenuEntries() const;
+    uint64_t nearestPlacementForSeek(int trackId, double timeSeconds) const;
+    double getProjectEndSeconds() const;
+
     int getNumPlacements(int trackId) const;
     uint64_t getPlacementId(int trackId, int placementIndex) const;
     int findPlacementIndexById(int trackId, uint64_t placementId) const;

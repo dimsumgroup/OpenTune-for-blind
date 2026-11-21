@@ -453,6 +453,8 @@ bool CapturePersistence::deserialize(CaptureSession& session, const juce::Memory
         std::lock_guard<std::mutex> lock(session.mutableMutex_);
         session.mutableSegments_.clear();
         session.activeDisplaySegmentId_ = 0;
+        session.pinnedDisplaySegmentId_ = 0;
+        session.emptyCaptureNotice_ = false;
     }
 
     // ── 3. Rebuild segments ──────────────────────────────────────────────

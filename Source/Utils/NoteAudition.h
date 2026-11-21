@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include "../Content/ContentKey.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
@@ -11,8 +12,8 @@ namespace OpenTune {
 
 /**
  * Note audition: when moving between notes with the arrows, plays that note's vocal
- * fragment, as in Melodyne. The host transport is not touched: the audio is
- * mixed into the plugin output just like the piano key audition.
+ * fragment. One-shot auditions mix with the output. Standalone held-note
+ * previews fade out the backing so the singer can be heard in isolation.
  *
  * play/stop are called on the message thread, mixIntoBuffer on the audio thread.
  * PCM moves through three fixed slots; only the message thread constructs or
@@ -24,7 +25,13 @@ public:
 
     /// Play numSamples of source from startSample (replaces whatever is playing).
     void play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
-              int startSample, int numSamples);
+              int startSample, int numSamples, ContentKey replaceContent = {}, bool loop = false, float initialRatio = 1.0f);
+    void setLoopPitchRatio(float ratio) noexcept;
+
+    // Standalone snapshots the audition once per block, before mixing tracks.
+    void beginAudioBlock() noexcept;
+    ContentKey previewContentForBlock() const noexcept;
+    void mixPreparedBlock(juce::AudioBuffer<float>&, int numSamples, double outputSampleRate, float gain = 1.0f);
     void stop();
 
     void mixIntoBuffer(juce::AudioBuffer<float>& output, int numSamples, double outputSampleRate);
@@ -37,6 +44,9 @@ private:
     struct Clip {
         juce::AudioBuffer<float> mono;
         double sampleRate = 44100.0;
+        ContentKey replaceContent;
+        bool loop = false;
+        float initialRatio = 1.0f;
     };
 
     struct Slot {
@@ -58,6 +68,12 @@ private:
     // Audio thread only.
     int playingSlot_ = -1;
     double position_ = 0.0;
+    double currentRatio_ = 1.0;
+    bool fadingLoop_ = false;
+    float releaseGain_ = 1.0f;
+    float backingGain_ = 1.0f; // Held vocal previews fade the arrangement out, then back on release.
+    std::atomic<float> loopPitchRatio_{1.0f};
+    static_assert(std::atomic<float>::is_always_lock_free);
 
     friend struct AuditionRealtimeTestAccess;
 

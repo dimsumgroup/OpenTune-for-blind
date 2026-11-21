@@ -1290,6 +1290,7 @@ TransportBarComponent::TransportBarComponent()
     addAndMakeVisible(loopButton_);
 
     // Setup Record Button (read audio from DAW via ARA)
+    recordButton_.setTitle(LOC(kTooltipRecord));
     recordButton_.onClick = [this] { onRecordClicked(); };
     recordButton_.setTooltip(LOC(kTooltipRecord));
     recordButton_.getProperties().set(kOverdoseUiRoleKey, kOverdoseUiRoleTransport);
@@ -1405,7 +1406,8 @@ void TransportBarComponent::refreshLocalizedText()
     pauseButton_.setTooltip(LOC(kTooltipPause) + "\nSpace");
     stopButton_.setTooltip(LOC(kTooltipStop));
     loopButton_.setTooltip(LOC(kTooltipLoop));
-    recordButton_.setTooltip(LOC(kTooltipRecord));
+    recordButton_.setTitle(recordButtonState_ == RecordButtonState::Capturing ? LOC_RAW("Stop capturing audio") : LOC(kTooltipRecord));
+    recordButton_.setTooltip(recordButton_.getTitle());
     trackViewButton_.setTooltip(LOC(kTooltipTrackView));
     pianoViewButton_.setTooltip(LOC(kTooltipPianoRollView));
     tapButton_.setTooltip(LOC(kTooltipTapTempo));
@@ -1736,6 +1738,13 @@ bool TransportBarComponent::isLoopEnabled() const
 
 void TransportBarComponent::setRecordButtonState(RecordButtonState state)
 {
+    if (recordButtonState_ != state) {
+        recordButtonState_ = state;
+        recordButton_.setTitle(state == RecordButtonState::Capturing ? LOC_RAW("Stop capturing audio") : LOC(kTooltipRecord));
+        recordButton_.setTooltip(recordButton_.getTitle());
+        if (auto* handler = recordButton_.getAccessibilityHandler())
+            handler->notifyAccessibilityEvent(juce::AccessibilityEvent::titleChanged);
+    }
     switch (state) {
         case RecordButtonState::Idle:
             recordButton_.setToggleState(false, juce::dontSendNotification);
@@ -1755,6 +1764,8 @@ void TransportBarComponent::setRecordButtonState(RecordButtonState state)
 
 void TransportBarComponent::setRecordButtonEnabled(bool enabled)
 {
+    if (recordButtonState_ != RecordButtonState::Idle)
+        setRecordButtonState(RecordButtonState::Idle);
     if (recordButton_.isEnabled() == enabled)
         return;
 

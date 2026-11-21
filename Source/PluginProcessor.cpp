@@ -2615,15 +2615,16 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
                         transitionCompletionPhase_ = RuntimePhase::Playing;
                         transitionActive_ = true;
                     }
-                    // Direct Paused/Stopped: both cursors to completion, gain=0
+                    // From silence, a positioned play starts its fade-in at the requested sample.
                     else {
                         audioReadCursor_ = targetCompSample;
                         transportCursor_ = targetCompSample;
                         phase_ = termPhase;
                         currentOutputGain_ = 0.0f;
-                        targetOutputGain_ = 0.0f;
-                        rampSamplesRemaining_ = 0;
-                        transitionActive_ = false;
+                        const bool startPlaying = termPhase == RuntimePhase::Playing;
+                        targetOutputGain_ = startPlaying ? 1.0f : 0.0f;
+                        rampSamplesRemaining_ = startPlaying ? rampTotal : 0;
+                        transitionActive_ = startPlaying;
                     }
                     break;
 
@@ -2641,6 +2642,8 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // Determine read cursor for this block (fixed from audioReadCursor_)
     const int64_t blockStartSample = audioReadCursor_;
 
+    noteAudition_->beginAudioBlock();
+    const auto previewContent = noteAudition_->previewContentForBlock();
     // Stopped/Paused with no active transition — only piano audition
     if (phase_ != RuntimePhase::Playing && !transitionActive_) {
         mixAuditions(buffer, numSamples, deviceSampleRate);
@@ -2682,6 +2685,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
+    float previewGain = previewContent.isValid() ? 0.0f : 1.0f;
     {
         const auto playbackSnapshot = standaloneArrangement_->loadPlaybackSnapshot();
 
@@ -2714,8 +2718,11 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
             bool trackHasOutput = false;
 
             for (const auto& placement : track.placements) {
-                if (!isNonRealtime()
-                    && notePitchAudition_.isContentActive(placement.contentKey))
+                if (!isNonRealtime() && previewContent == placement.contentKey) {
+                    previewGain = trackVolume * placement.gain;
+                    continue;
+                }
+                if (!isNonRealtime() && notePitchAudition_.isContentActive(placement.contentKey))
                     continue;
 
                 // 快照在 prepare/来源/TimeGrid/编排变化时冻结来源视图与固定几何；
@@ -2823,7 +2830,7 @@ void OpenTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    mixAuditions(buffer, numSamples, deviceSampleRate);
+    mixAuditions(buffer, numSamples, deviceSampleRate, previewGain);
 
     // Standalone 频谱分析：接收最终输出（含 pianoKeyAudition 混音）
     outputSpectrumAnalyzer_.push(buffer);
@@ -4044,7 +4051,7 @@ void OpenTuneAudioProcessor::mixDocumentAuditions(juce::AudioBuffer<float>& buff
 #endif
 }
 
-void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate)
+void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int numSamples, double sampleRate, float noteGain)
 {
     pianoKeyAudition_.mixIntoBuffer(buffer, numSamples, sampleRate);
 #if JucePlugin_Enable_ARA
@@ -4054,7 +4061,13 @@ void OpenTuneAudioProcessor::mixAuditions(juce::AudioBuffer<float>& buffer, int 
         return;
     }
 #endif
+#if JucePlugin_Build_Standalone
+    if (!isNonRealtime())
+        noteAudition_->mixPreparedBlock(buffer, numSamples, sampleRate, noteGain);
+#else
+    juce::ignoreUnused(noteGain);
     noteAudition_->mixIntoBuffer(buffer, numSamples, sampleRate);
+#endif
     // 音符移调预览仅在实时处理时混入；离线（宿主 bounce/export）渲染静音。
     if (!isNonRealtime())
         notePitchAudition_.mixIntoBuffer(buffer, numSamples, sampleRate);
@@ -4352,8 +4365,8 @@ void OpenTuneAudioProcessor::handleStage1ChunkSettled(
 // audio thread executes the state machine in processBlock.
 // ============================================================================
 
-void OpenTuneAudioProcessor::play() {
-    const double posSec = playHeadState_.getPresentedPositionSeconds();
+void OpenTuneAudioProcessor::play(std::optional<double> startPosition) {
+    const double posSec = startPosition ? *startPosition : playHeadState_.getPresentedPositionSeconds();
 
     playStartPosition_.store(posSec);
 
@@ -4364,7 +4377,9 @@ void OpenTuneAudioProcessor::play() {
     pendingPresentationTime_.store(posSec, std::memory_order_relaxed);
     pendingCompletionTime_.store(posSec, std::memory_order_relaxed);
     pendingTerminalPhase_.store(RuntimePhase::Playing, std::memory_order_relaxed);
-    pendingCommand_.store(TransportCommand::Play, std::memory_order_relaxed);
+    // Publish a positioned start as one command, including when a pause is still pending.
+    pendingCommand_.store(startPosition ? TransportCommand::Seek : TransportCommand::Play,
+                          std::memory_order_relaxed);
     controlSequence_.fetch_add(1, std::memory_order_release);
 
     AppLogger::log("Playback: play posSec=" + juce::String(posSec, 3));

@@ -3,7 +3,7 @@
 namespace OpenTune {
 
 void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSampleRate,
-                        int startSample, int numSamples)
+                        int startSample, int numSamples, ContentKey replaceContent, bool loop, float initialRatio)
 {
     const int sourceLength = source.getNumSamples();
     const int sourceChannels = source.getNumChannels();
@@ -26,6 +26,11 @@ void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSam
 
     // Prepare the clip up front: mono with 5 ms fades to avoid clicks.
     clip.sampleRate = sourceSampleRate;
+    clip.replaceContent = replaceContent;
+    clip.loop = loop;
+    if (loop)
+        setLoopPitchRatio(initialRatio);
+    clip.initialRatio = loop ? loopPitchRatio_.load(std::memory_order_relaxed) : 1.0f;
     clip.mono.setSize(1, numSamples);
     clip.mono.clear();
     const float channelGain = 1.0f / static_cast<float>(sourceChannels);
@@ -52,6 +57,12 @@ void NoteAudition::play(const juce::AudioBuffer<float>& source, double sourceSam
     }
     reclaimReturnedSlots();
     slot.state.store(static_cast<uint8_t>(SlotState::Pending), std::memory_order_release);
+}
+
+void NoteAudition::setLoopPitchRatio(float ratio) noexcept
+{
+    if (std::isfinite(ratio) && ratio > 0.0f)
+        loopPitchRatio_.store(juce::jlimit(0.0625f, 16.0f, ratio), std::memory_order_relaxed);
 }
 
 void NoteAudition::stop()
@@ -123,14 +134,25 @@ void NoteAudition::reclaimReturnedSlots() noexcept
 
 void NoteAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSamples, double outputSampleRate)
 {
+    beginAudioBlock();
+    mixPreparedBlock(output, numSamples, outputSampleRate);
+}
+
+void NoteAudition::beginAudioBlock() noexcept
+{
     const uint64_t generation = controlGeneration_.load(std::memory_order_acquire);
     const uint64_t stopGeneration = stopGeneration_.load(std::memory_order_acquire);
 
     if (stopGeneration > appliedStopGeneration_ && stopGeneration == generation) {
-        if (playingSlot_ >= 0)
-            returnSlot(playingSlot_);
-        playingSlot_ = -1;
-        position_ = 0.0;
+        if (playingSlot_ >= 0) {
+            if (slots_[static_cast<size_t>(playingSlot_)].clip.loop) {
+                fadingLoop_ = true;
+            } else {
+                returnSlot(playingSlot_);
+                playingSlot_ = -1;
+                position_ = 0.0;
+            }
+        }
         appliedStopGeneration_ = stopGeneration;
     }
 
@@ -167,9 +189,21 @@ void NoteAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSample
         if (playingSlot_ >= 0)
             returnSlot(playingSlot_);
         playingSlot_ = incomingSlot;
+        fadingLoop_ = false;
+        releaseGain_ = 1.0f;
+        backingGain_ = 1.0f;
+        currentRatio_ = slots_[static_cast<size_t>(playingSlot_)].clip.initialRatio;
         position_ = 0.0;
     }
+}
 
+ContentKey NoteAudition::previewContentForBlock() const noexcept
+{
+    return playingSlot_ < 0 ? ContentKey{} : slots_[static_cast<size_t>(playingSlot_)].clip.replaceContent;
+}
+
+void NoteAudition::mixPreparedBlock(juce::AudioBuffer<float>& output, int numSamples, double outputSampleRate, float gain)
+{
     if (playingSlot_ < 0 || outputSampleRate <= 0.0)
         return;
 
@@ -184,6 +218,10 @@ void NoteAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSample
 
     const float* src = clip.mono.getReadPointer(0);
     const double step = clip.sampleRate / outputSampleRate;
+    const bool looping = clip.loop;
+    const double targetRatio = looping ? loopPitchRatio_.load(std::memory_order_relaxed) : 1.0;
+    const double slew = std::min(1.0, 1.0 / (0.004 * outputSampleRate));
+    const float releaseStep = static_cast<float>(1.0 / (0.005 * outputSampleRate));
     const int outChannels = output.getNumChannels();
     numSamples = juce::jmin(numSamples, output.getNumSamples());
 
@@ -194,12 +232,27 @@ void NoteAudition::mixIntoBuffer(juce::AudioBuffer<float>& output, int numSample
         // Linear interpolation is good enough for audition when the sample rates differ.
         const float frac = static_cast<float>(position_ - static_cast<double>(index));
         const float sample = src[index] + (src[index + 1] - src[index]) * frac;
-        for (int ch = 0; ch < outChannels; ++ch)
-            output.addSample(ch, i, sample);
-        position_ += step;
+        if (looping)
+            backingGain_ = juce::jlimit(0.0f, 1.0f, backingGain_ + (fadingLoop_ ? releaseStep : -releaseStep));
+        for (int ch = 0; ch < outChannels; ++ch) {
+            auto& mixed = output.getWritePointer(ch)[i];
+            if (looping)
+                mixed *= backingGain_;
+            mixed += sample * gain * releaseGain_;
+        }
+        if (fadingLoop_) {
+            releaseGain_ = std::max(0.0f, releaseGain_ - releaseStep);
+            if (releaseGain_ == 0.0f)
+                break;
+        }
+        if (looping)
+            currentRatio_ += (targetRatio - currentRatio_) * slew;
+        position_ += step * currentRatio_;
+        if (looping && position_ >= clipLength - 1)
+            position_ = std::fmod(position_, static_cast<double>(clipLength - 1));
     }
 
-    if (position_ >= static_cast<double>(clipLength - 1)) {
+    if (releaseGain_ == 0.0f || position_ >= static_cast<double>(clipLength - 1)) {
         returnSlot(playingSlot_);
         playingSlot_ = -1;
         position_ = 0.0;

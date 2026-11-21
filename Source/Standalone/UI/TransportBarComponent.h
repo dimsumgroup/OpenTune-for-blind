@@ -298,6 +298,7 @@ private:
     UnifiedToolbarButton pauseButton_;
     UnifiedToolbarButton stopButton_;
     UnifiedToolbarButton loopButton_;
+    RecordButtonState recordButtonState_ = RecordButtonState::Idle;
     UnifiedToolbarButton recordButton_;
 
     // Split View Buttons

@@ -131,6 +131,7 @@ TrackPanelComponent::TrackPanelComponent()
     // Set track 0 as active by default
     setActiveTrack(0);
     applyTheme();
+    refreshAccessibilityLabels();
 }
 
 TrackPanelComponent::~TrackPanelComponent()
@@ -139,6 +140,17 @@ TrackPanelComponent::~TrackPanelComponent()
     for (auto& track : tracks_)
     {
         track.volumeSlider.setLookAndFeel(nullptr);
+    }
+}
+
+void TrackPanelComponent::refreshAccessibilityLabels()
+{
+    for (int index = 0; index < MAX_TRACKS; ++index) {
+        const auto name = Loc::format(LOC(kTrackTarget), juce::String(index + 1));
+        auto& track = tracks_[index];
+        track.muteButton.setTitle(name + ", " + LOC_RAW("Track mute"));
+        track.soloButton.setTitle(name + ", " + LOC_RAW("Track solo"));
+        track.volumeSlider.setTitle(name + ", " + LOC_RAW("Track volume"));
     }
 }
 

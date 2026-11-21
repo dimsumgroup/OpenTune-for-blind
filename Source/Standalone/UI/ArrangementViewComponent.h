@@ -153,10 +153,7 @@ public:
     int getRulerHeight() const noexcept { return rulerHeight_; }
     juce::Rectangle<int> getClipBounds(int trackId, int placementIndex) const { return getPlacementBounds(trackId, placementIndex); }
 
-#if JucePlugin_Build_Standalone && defined(OPENTUNE_ENABLE_CONTROL_API)
-    // OpenTune Control API hook: public selection commit, see Source/Control/README.md#hooks
-    void commitControlSelection(int trackId, uint64_t placementId);
-#endif
+    void selectSinglePlacement(int trackId, uint64_t placementId);
 
 private:
     bool matchesShortcut(KeyShortcutConfig::ShortcutId id, const juce::KeyPress& key) const;

@@ -162,6 +162,7 @@ private:
     PianoRollContentSync resolveCurrentContentSync();
     std::vector<juce::ARAPlaybackRegion*> resolveContentScopeRegions() const;
     void readScopeAudio();
+    juce::PopupMenu makeCapturedPhrasesMenu();
     void syncParameterPanelFromSelection(bool forceClipParameterProjection = false);
     PianoRollContentSync syncContentProjectionToPianoRoll();
     void rememberPresentedPianoRollViewport();

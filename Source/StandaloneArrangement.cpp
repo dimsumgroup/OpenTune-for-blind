@@ -1,4 +1,5 @@
 #include "StandaloneArrangement.h"
+#include "Standalone/TimelineNavigation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -254,6 +255,61 @@ bool StandaloneArrangement::setTrackRmsDb(int trackId, float rmsDb)
 
     tracks_[static_cast<size_t>(trackId)].currentRmsDb.store(rmsDb, std::memory_order_relaxed);
     return true;
+}
+
+std::vector<StandaloneArrangement::ClipMenuEntry> StandaloneArrangement::getClipMenuEntries() const
+{
+    std::vector<ClipMenuEntry> entries;
+    {
+        const juce::ScopedReadLock lock(stateLock_);
+        for (int trackId = 0; trackId < kTrackCount; ++trackId) {
+            const auto& track = tracks_[static_cast<size_t>(trackId)];
+            for (const auto& clip : track.placements) {
+                if (!clip.isRetired)
+                    entries.push_back({{trackId, clip.placementId, track.identity}, clip.name,
+                                       clip.timelineStartSeconds, clip.durationSeconds,
+                                       trackId == activeTrackId_ && clip.placementId == track.selectedPlacementId});
+            }
+        }
+    }
+    std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+        if (a.key.trackId != b.key.trackId)
+            return a.key.trackId < b.key.trackId;
+        return a.startSeconds < b.startSeconds;
+    });
+    return entries;
+}
+
+uint64_t StandaloneArrangement::nearestPlacementForSeek(int trackId, double timeSeconds) const
+{
+    if (!isValidTrackId(trackId))
+        return 0;
+    const juce::ScopedReadLock lock(stateLock_);
+    const auto& track = tracks_[static_cast<size_t>(trackId)];
+    uint64_t best = 0;
+    std::tuple<double, bool, bool, double> bestRank;
+    for (const auto& placement : track.placements) {
+        if (placement.isRetired || placement.durationSeconds <= 0.0)
+            continue;
+        const auto rank = TimelineNavigation::intervalRank(timeSeconds, placement.timelineStartSeconds,
+            placement.timelineEndSeconds(), placement.placementId == track.selectedPlacementId);
+        if (best == 0 || rank < bestRank) {
+            best = placement.placementId;
+            bestRank = rank;
+        }
+    }
+    return best;
+}
+
+double StandaloneArrangement::getProjectEndSeconds() const
+{
+    const juce::ScopedReadLock lock(stateLock_);
+    double end = 0.0;
+    for (const auto& track : tracks_)
+        for (const auto& placement : track.placements)
+            if (!placement.isRetired)
+                end = std::max(end, placement.timelineEndSeconds());
+    return end;
 }
 
 int StandaloneArrangement::getNumPlacements(int trackId) const

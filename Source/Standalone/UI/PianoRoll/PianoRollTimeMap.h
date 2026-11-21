@@ -2,6 +2,8 @@
 
 #include "Utils/ContentTimelineProjection.h"
 #include "Utils/TimeGrid.h"
+#include "Utils/Note.h"
+#include "Standalone/TimelineNavigation.h"
 #include "UI/ViewMapper.h"
 
 namespace OpenTune {
@@ -35,6 +37,46 @@ struct PianoRollTimeMap
     double sourceToTimeline(double sourceSeconds) const noexcept
     {
         return projection.projectContentTimeToTimeline(timeGrid->tauForward(sourceSeconds));
+    }
+
+    juce::Range<double> audibleNoteRange(const Note& note) const
+    {
+        const double start = std::max({0.0, projection.timelineStartSeconds, sourceToTimeline(note.startTime)});
+        const double end = std::min(projection.timelineEndSeconds(), sourceToTimeline(note.endTime));
+        return {start, std::max(start, end)};
+    }
+
+    int nearestPlayableNote(const std::vector<Note>& notes, double time, int preferred) const
+    {
+        int best = -1;
+        std::tuple<double, bool, bool, double> bestRank;
+        for (size_t i = 0; i < notes.size(); ++i) {
+            const auto range = audibleNoteRange(notes[i]);
+            if (range.isEmpty())
+                continue;
+            const int index = static_cast<int>(i);
+            const auto rank = TimelineNavigation::intervalRank(time, range.getStart(), range.getEnd(), index == preferred);
+            if (best < 0 || rank < bestRank) {
+                best = index;
+                bestRank = rank;
+            }
+        }
+        return best;
+    }
+
+    // Earliest audible part of the selected notes inside this placement's timeline window.
+    std::optional<double> selectedPlaybackStart(const std::vector<Note>& notes,
+                                                const std::vector<int>& selected) const
+    {
+        std::optional<double> first;
+        for (int index : selected) {
+            if (!juce::isPositiveAndBelow(index, static_cast<int>(notes.size())))
+                continue;
+            const auto range = audibleNoteRange(notes[static_cast<size_t>(index)]);
+            if (!range.isEmpty() && (!first || range.getStart() < *first))
+                first = range.getStart();
+        }
+        return first;
     }
 
     // timeline -> source: projectTimelineTimeToContent then tauInverse.
