@@ -85,18 +85,6 @@ constexpr int kExportNumChannels = 1;
 constexpr int kExportMasterNumChannels = 2;
 constexpr int kExportBitsPerSample = static_cast<int>(sizeof(float) * 8);
 
-bool hasPlaybackAudio(OpenTuneAudioProcessor& processor, const ContentKey& key,
-                      PlaybackReadSource* source = nullptr)
-{
-    const auto* service = processor.getContentRenderService();
-    PlaybackReadSource read;
-    if (service == nullptr || !service->getPlaybackReadSource(key, read) || !read.hasAudio())
-        return false;
-    if (source != nullptr)
-        *source = std::move(read);
-    return true;
-}
-
 ExportClip exportClipOf(const StandaloneArrangement::Placement& placement, int trackId, float trackVolume)
 {
     ExportClip clip;
@@ -127,14 +115,14 @@ std::vector<ExportClip> trackExportClips(const StandaloneArrangement& arrangemen
     return clips;
 }
 
-void buildExportClips(OpenTuneAudioProcessor& processor, std::vector<ExportClip>& clips)
+void buildExportClips(const ExportSourceLookup& readSource, std::vector<ExportClip>& clips)
 {
     clips.erase(
-        std::remove_if(clips.begin(), clips.end(), [&processor](ExportClip& clip) {
+        std::remove_if(clips.begin(), clips.end(), [&readSource](ExportClip& clip) {
             if (clip.playback.hasPlayableSource())
                 return false;
             PlaybackReadSource source;
-            if (!hasPlaybackAudio(processor, clip.playback.contentKey, &source))
+            if (!readSource(clip.playback.contentKey, source) || !source.hasAudio())
                 return true;
             clip.playback.source = std::move(source);
             return false;
@@ -197,6 +185,12 @@ void captureExportInputs(ExportPlan& plan)
         }
         plan.contentInputs.push_back(contentInputOf(key, clip->playback.source));
     }
+}
+
+bool hasUnavailableInput(const ExportPlan& plan)
+{
+    return std::any_of(plan.contentInputs.begin(), plan.contentInputs.end(),
+                       [](const auto& input) { return !input.available; });
 }
 
 bool sameContentInput(const ExportPlan::ContentInput& lhs, const ExportPlan::ContentInput& rhs)
@@ -460,20 +454,30 @@ bool readWavInfo(const juce::File& file, ExportWavInfo& info)
 
 ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget& target)
 {
-    ExportPlan plan;
-    plan.target = target;
     const auto* arrangement = processor.getStandaloneArrangement();
-    if (arrangement == nullptr) {
-        plan.targetGone = target.kind == ExportKind::Clip;
+    if (!arrangement) {
+        ExportPlan plan;
+        plan.target = target;
+        plan.targetGone = target.kind != ExportKind::Master;
         return plan;
     }
+    const auto* service = processor.getContentRenderService();
+    return buildExportPlan(*arrangement, target, [service](ContentKey key, PlaybackReadSource& source) {
+        return service && service->getPlaybackReadSource(key, source);
+    });
+}
 
+ExportPlan buildExportPlan(const StandaloneArrangement& arrangement, const ExportTarget& target,
+                           const ExportSourceLookup& readSource)
+{
+    ExportPlan plan;
+    plan.target = target;
     switch (target.kind) {
         case ExportKind::Clip: {
             StandaloneArrangement::Placement placement;
             int trackId = -1;
-            for (int track = 0; track < arrangement->getNumTracks() && trackId < 0; ++track)
-                if (arrangement->getPlacementById(track, target.placementId, placement) && !placement.isRetired)
+            for (int track = 0; track < arrangement.getNumTracks() && trackId < 0; ++track)
+                if (arrangement.getPlacementById(track, target.placementId, placement) && !placement.isRetired)
                     trackId = track;
             if (trackId < 0) {
                 plan.targetGone = true;
@@ -481,8 +485,8 @@ ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget
             }
             plan.clipTrackId = trackId;
             plan.clipStartSec = placement.timelineStartSeconds;
-            auto clips = trackExportClips(*arrangement, trackId);
-            buildExportClips(processor, clips);
+            auto clips = trackExportClips(arrangement, trackId);
+            buildExportClips(readSource, clips);
             const auto clip = std::find_if(clips.begin(), clips.end(), [&target](const ExportClip& candidate) {
                 return candidate.placementId == target.placementId;
             });
@@ -494,20 +498,28 @@ ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget
             break;
         }
         case ExportKind::Track: {
-            auto clips = trackExportClips(*arrangement, target.trackId);
-            buildExportClips(processor, clips);
+            const int track = target.trackIdentity != 0
+                ? arrangement.findTrackIndexByIdentity(target.trackIdentity) : target.trackId;
+            if (!juce::isPositiveAndBelow(track, arrangement.getNumTracks())) {
+                plan.targetGone = true;
+                break;
+            }
+            plan.target.trackId = track;
+            auto clips = trackExportClips(arrangement, track);
+            for (const auto& clip : clips)
+                addContents(plan, clip);
+            buildExportClips(readSource, clips);
             for (const auto& clip : clips) {
                 plan.clips.push_back(clip);
-                addContents(plan, clip);
                 updateOutputEnd(plan, clip);
             }
             break;
         }
         case ExportKind::Master: {
-            const auto snapshot = arrangement->loadPlaybackSnapshot();
+            const auto snapshot = arrangement.loadPlaybackSnapshot();
             if (!snapshot)
                 break;
-            const int count = std::min(arrangement->getNumTracks(), static_cast<int>(snapshot->tracks.size()));
+            const int count = std::min(arrangement.getNumTracks(), static_cast<int>(snapshot->tracks.size()));
             for (int trackId = 0; trackId < count; ++trackId) {
                 const auto& track = snapshot->tracks[static_cast<std::size_t>(trackId)];
                 std::vector<ExportClip> clips;
@@ -519,7 +531,7 @@ ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget
                     clip.playback = placement;
                     clips.push_back(std::move(clip));
                 }
-                buildExportClips(processor, clips);
+                buildExportClips(readSource, clips);
                 for (const auto& clip : clips) {
                     updateOutputEnd(plan, clip);
                     if (snapshot->anySoloed ? !track.isSolo : track.isMuted)
@@ -603,7 +615,7 @@ bool writeExportWav(const ExportPlan& plan,
                     juce::String& error)
 {
     error.clear();
-    if (plan.targetGone) {
+    if (plan.targetGone || hasUnavailableInput(plan)) {
         error = Loc::get(language, "Placement audio is unavailable");
         return false;
     }
@@ -742,6 +754,10 @@ ExportFailure ExportOperation::start()
     state.plan = buildExportPlan(state.processor, state.target);
     if (state.plan.targetGone) {
         state.fail(ExportFailure::TargetGone);
+        return state.progress.failure;
+    }
+    if (hasUnavailableInput(state.plan)) {
+        state.fail(ExportFailure::ContentUnavailable);
         return state.progress.failure;
     }
     if (state.plan.clips.empty()) {

@@ -59,6 +59,7 @@ struct ExportTarget {
     ExportKind kind = ExportKind::Master;
     int trackId = 0;
     std::uint64_t placementId = 0;
+    StandaloneArrangement::TrackIdentity trackIdentity = 0;
 };
 
 struct ExportClip {
@@ -98,6 +99,9 @@ enum class ExportPlanStatus {
 
 /** Build and validate plans on the message thread. Current means the plan still matches
     the live target, mix, contents and the exact source/content inputs captured for playback. */
+using ExportSourceLookup = std::function<bool(ContentKey, PlaybackReadSource&)>;
+ExportPlan buildExportPlan(const StandaloneArrangement& arrangement, const ExportTarget& target,
+                           const ExportSourceLookup& readSource);
 ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget& target);
 ExportPlanStatus validateExportPlan(OpenTuneAudioProcessor& processor, const ExportPlan& plan);
 bool writeExportWav(const ExportPlan& plan,

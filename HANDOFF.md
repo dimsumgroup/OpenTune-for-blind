@@ -42,6 +42,12 @@ OpenDyne 的 Shift 加 K 減少這粒音的音高漂移，Shift 加 L 增加，�
 
 若 VoiceOver 的觸控板手勢已接管指標，或指標到了螢幕邊緣，在同一個試調模式可以改用上下方向鍵，每次一音分，加 Shift 每次十音分。原有的按住 K 或 L 也可以獨立使用。只在試調時讀取指標移動，焦點離開 Notes 就取消未套用的試調。觸控板模式沿用 K/L 的變速試聽，放手指後仍可聽，正式修音可用比較指令重聽。
 
+## 將修好的人聲放回 Logic Pro
+
+在獨立版按 Command 加數字選人聲軌，例如人聲在第二軌就按 Command 加 2。按 Command 加 Shift 加 E，或在 File 選單的 Export Audio 選「從工程起點匯出所選軌道」。儲存視窗的標題包含軌號、片段數量及第一個片段的名稱（如有）。選好檔名並儲存後，完成訊息會報出軌號、WAV 長度和儲存位置。
+
+WAV 是 44.1 kHz 單聲道，由 OpenTune 工程零秒一直到所選軌最後一個片段結束，保留人聲片段之間和之前的空白。伴奏在另一軌時，可以繼續開着伴奏。假如 OpenTune 的零秒對應 Logic 工程的第一小節，便把匯出的 WAV 放回第一小節。如果原先只從副歌開始送入 OpenTune，就放回 Logic 裏當時副歌的起點。
+
 ## Verification
 
 The user reported that playback and tuning focus following appeared to work, and that holding L audibly raised the pitch. Cloud checks passed for `StandaloneClipNavigationTests`, `AccessibleNoteControlTests` and `HeldVocalPreviewTests` during development, plus syntax checks for changed standalone UI files. The track mix update was checked for packaging and shortcut mapping. Actual macOS VoiceOver focus and speech for the track mix menu and panel still need a Mac check. Native macOS and Logic integration were not built or run in the Linux workspace.
@@ -52,6 +58,8 @@ The original/tuned comparison is built as one audio-thread audition from identic
 
 Linux regression checks cover Notes shortcut-to-command mapping, start and end edits in both schemes, shared and minimum boundaries, OpenDyne drift steps, relative pointer movement, keyboard increments, pitch limits and the audible preview pitch. The standalone editor/menu and the shared piano roll were syntax-checked for their respective build paths. Real macOS pointer delivery with VoiceOver Trackpad Commander and system speech, as well as acoustic evaluation with a singer, remain unverified.
 
+The Linux `AlignedTrackExportTests` fixture prepares vocal and accompaniment inputs through the import preparation code, seeks on the vocal track, publishes deterministic corrected samples into the render cache, then writes and reads a real WAV. It checks every sample of a trimmed, attenuated vocal starting at two seconds, the silent lead-in, exclusion of the accompaniment, file length, stable selection after a track switch or removal, and rejection of missing audio. The fixture exercises cached output; singer audio, live neural rendering and the native macOS save dialog and VoiceOver focus are pending real-device checks.
+
 ## Next task
 
-Run the two-track import, seek, tune, compare and aligned vocal export workflow using a reproducible audio fixture. Confirm on macOS when the user chooses to test. A local pitch-curve edit for only the end of a sustained note is a separate refinement from the existing whole-note drift parameter. Arrangement clip editing follows the vocal workflow, starting with clip range readout and splitting at the playhead.
+A local pitch-curve edit for only the end of a sustained note is the next vocal refinement to consider. Arrangement clip editing follows the vocal workflow, starting with clip range readout and splitting at the playhead. Confirm the two-track workflow and re-import at the matching origin in Logic on macOS when the user chooses to test.

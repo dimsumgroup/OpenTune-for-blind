@@ -2285,7 +2285,7 @@ if(OPENTUNE_BUILD_TESTS)
 
     foreach(standalone_edit_test IN ITEMS
             NoteDraftTransactionTests ManualCorrectionTransactionTests StandaloneSourceLifetimeTests AccessibleNoteControlTests
-            HeldVocalPreviewTests StandaloneClipNavigationTests)
+            HeldVocalPreviewTests StandaloneClipNavigationTests AlignedTrackExportTests)
         add_executable(OpenTune${standalone_edit_test}
             Tests/${standalone_edit_test}.cpp
             Tests/HeadlessEditorFactory.cpp)

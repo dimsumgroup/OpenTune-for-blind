@@ -3130,16 +3130,40 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
         return;
     }
 
-    juce::String defaultFileName;
-    switch (exportType)
-    {
-        case ExportType::SelectedClip:
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int track = getStandaloneActiveTrack(processorRef_);
+    StandaloneMediaOperations::ExportTarget target;
+    juce::String targetName, defaultFileName;
+    auto dialogTitle = LOC(kExportAudioFile);
+    switch (exportType) {
+        case ExportType::SelectedClip: {
+            const int index = getStandaloneSelectedPlacementIndex(processorRef_, track);
+            target.kind = StandaloneMediaOperations::ExportKind::Clip;
+            target.trackId = track;
+            target.placementId = processorRef_.getPlacementId(track, index);
+            if (!target.placementId) {
+                ConfirmDialogContent::showMessage(&contentRoot_, LOC(kExportFailed), LOC(kNoAudioClipSelected));
+                return;
+            }
+            targetName = Loc::format(LOC(kSelectedPlacement), juce::String(track + 1), juce::String(index + 1));
             defaultFileName = "selected_clip.wav";
             break;
+        }
         case ExportType::Track:
-            defaultFileName = "track_" + juce::String(getStandaloneActiveTrack(processorRef_) + 1) + ".wav";
+            if (!arrangement || arrangement->getNumPlacements(track) == 0) {
+                ConfirmDialogContent::showMessage(&contentRoot_, LOC(kExportFailed), LOC_RAW("No audio clips to export"));
+                return;
+            }
+            target.kind = StandaloneMediaOperations::ExportKind::Track;
+            target.trackId = track;
+            target.trackIdentity = arrangement->getTrackIdentity(track);
+            targetName = Loc::format(LOC(kTrackTarget), juce::String(track + 1));
+            dialogTitle = Loc::format(LOC_RAW("Export {0} from project start"), describeTrack(track));
+            defaultFileName = "track_" + juce::String(track + 1) + ".wav";
             break;
         case ExportType::Bus:
+            target.kind = StandaloneMediaOperations::ExportKind::Master;
+            targetName = LOC(kBusMasterMix);
             defaultFileName = "master_mix.wav";
             break;
     }
@@ -3147,92 +3171,50 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
 
     PlatformFileDialogs::chooseSaveTarget(
-        LOC(kExportAudioFile),
+        dialogTitle,
         juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(defaultFileName),
         ".wav",
         "Exports",
-        [safeThis, exportType](const juce::File& file)
+        [safeThis, target, targetName](const juce::File& file)
         {
             if (safeThis == nullptr)
                 return;
 
-            auto startExport = [safeThis, exportType, file]
+            const bool overwrite = file.existsAsFile();
+            auto startExport = [safeThis, target, targetName, file, overwrite]
             {
                 if (safeThis == nullptr)
                     return;
 
-            safeThis->parameterPanel_.commitPendingEdits();
-            StandaloneMediaOperations::ExportTarget target;
-            juce::String targetName;
-
-            switch (exportType)
-            {
-                case ExportType::SelectedClip:
-                {
-                    const int trackId = getStandaloneActiveTrack(safeThis->processorRef_);
-                    const int placementIndex = getStandaloneSelectedPlacementIndex(safeThis->processorRef_, trackId);
-                    if (placementIndex < 0)
-                    {
-                        ConfirmDialogContent::showMessage(
-                            &safeThis->contentRoot_,
-                            LOC(kExportFailed),
-                            LOC(kNoAudioClipSelected));
-                        return;
-                    }
-                    target.kind = StandaloneMediaOperations::ExportKind::Clip;
-                    target.trackId = trackId;
-                    target.placementId = safeThis->processorRef_.getPlacementId(trackId, placementIndex);
-                    targetName = Loc::format(
-                        LOC(kSelectedPlacement),
-                        juce::String(trackId + 1),
-                        juce::String(placementIndex + 1));
-                    break;
-                }
-
-                case ExportType::Track:
-                {
-                    target.kind = StandaloneMediaOperations::ExportKind::Track;
-                    target.trackId = getStandaloneActiveTrack(safeThis->processorRef_);
-                    targetName = Loc::format(LOC(kTrackTarget), juce::String(target.trackId + 1));
-                    break;
-                }
-
-                case ExportType::Bus:
-                {
-                    target.kind = StandaloneMediaOperations::ExportKind::Master;
-                    targetName = LOC(kBusMasterMix);
-                    break;
-                }
-            }
-
-            auto pending = std::make_unique<PendingExport>();
-            pending->targetName = targetName;
-            pending->operation = std::make_unique<StandaloneMediaOperations::ExportOperation>(
-                safeThis->processorRef_, target, file,
-                file.existsAsFile()
-                    ? StandaloneMediaOperations::ExportDestinationPolicy::Overwrite
-                    : StandaloneMediaOperations::ExportDestinationPolicy::FailIfExists,
-                false, LocalizationManager::getInstance().resolveLanguage(),
-                [safeThis] {
-                    if (safeThis != nullptr)
-                        safeThis->notifyControlBusyStateChanged();
+                safeThis->parameterPanel_.commitPendingEdits();
+                auto pending = std::make_unique<PendingExport>();
+                pending->targetName = targetName;
+                pending->operation = std::make_unique<StandaloneMediaOperations::ExportOperation>(
+                    safeThis->processorRef_, target, file,
+                    overwrite
+                        ? StandaloneMediaOperations::ExportDestinationPolicy::Overwrite
+                        : StandaloneMediaOperations::ExportDestinationPolicy::FailIfExists,
+                    false, LocalizationManager::getInstance().resolveLanguage(),
+                    [safeThis] {
+                        if (safeThis != nullptr)
+                            safeThis->notifyControlBusyStateChanged();
+                    });
+                pending->operation->setWakeCallback([safeThis] {
+                    juce::MessageManager::callAsync([safeThis] {
+                        if (safeThis != nullptr)
+                            safeThis->triggerAsyncUpdate();
+                    });
                 });
-            pending->operation->setWakeCallback([safeThis] {
-                juce::MessageManager::callAsync([safeThis] {
-                    if (safeThis != nullptr)
-                        safeThis->triggerAsyncUpdate();
-                });
-            });
-            if (pending->operation->start() == StandaloneMediaOperations::ExportFailure::Busy) {
-                ConfirmDialogContent::showMessage(
-                    &safeThis->contentRoot_, LOC(kExportAudio), LOC(kExportInProgress));
-                return;
-            }
-            safeThis->pendingExport_ = std::move(pending);
-            safeThis->advancePendingExport();
+                if (pending->operation->start() == StandaloneMediaOperations::ExportFailure::Busy) {
+                    ConfirmDialogContent::showMessage(
+                        &safeThis->contentRoot_, LOC(kExportAudio), LOC(kExportInProgress));
+                    return;
+                }
+                safeThis->pendingExport_ = std::move(pending);
+                safeThis->advancePendingExport();
             };
 
-            if (file.existsAsFile()) {
+            if (overwrite) {
                 ConfirmDialogContent::launch(
                     new ConfirmDialogContent(
                         LOC(kOverwriteExistingFile),
@@ -3284,7 +3266,8 @@ void OpenTuneAudioProcessorEditor::advancePendingExport()
                         message = LOC_RAW("Time stretch failed");
                         break;
                     case StandaloneMediaOperations::ExportFailure::TargetGone:
-                        message = LOC(kNoAudioClipSelected);
+                        message = pendingExport_->operation->plan().target.kind == StandaloneMediaOperations::ExportKind::Track
+                            ? LOC_RAW("The selected track is no longer available") : LOC(kNoAudioClipSelected);
                         break;
                     case StandaloneMediaOperations::ExportFailure::NothingToExport:
                         message = LOC_RAW("No audio clips to export");
@@ -3326,22 +3309,47 @@ void OpenTuneAudioProcessorEditor::advancePendingExport()
 
 void OpenTuneAudioProcessorEditor::finishPendingExport(bool succeeded, const juce::String& error)
 {
-    const auto file = pendingExport_ != nullptr
-        ? pendingExport_->operation->destination()
-        : juce::File();
-    const auto targetName = pendingExport_ != nullptr ? pendingExport_->targetName : juce::String();
-    pendingExport_.reset();
-
+    if (!pendingExport_)
+        return;
+    const auto& operation = *pendingExport_->operation;
+    const auto file = operation.destination();
+    const auto& target = operation.plan().target;
+    const bool trackExport = target.kind == StandaloneMediaOperations::ExportKind::Track;
+    juce::String message;
     if (succeeded) {
-        ConfirmDialogContent::showMessage(
-            &contentRoot_, LOC_RAW("Export Complete"),
-            targetName + LOC_RAW(" has been exported to: ") + file.getFullPathName());
+        if (trackExport) {
+            const auto& wav = operation.wavInfo();
+            const auto track = Loc::format(LOC(kTrackTarget), juce::String(target.trackId + 1));
+            message = Loc::format(LOC_RAW("{0} exported from project start. Duration {1} seconds. Saved to {2}"),
+                                  track, juce::String(wav.frameCount / wav.sampleRateHz, 3), file.getFullPathName());
+        } else {
+            message = pendingExport_->targetName + LOC_RAW(" has been exported to: ") + file.getFullPathName();
+        }
     } else {
-        const auto message = file == juce::File()
+        message = file == juce::File()
             ? error
             : LOC_RAW("Could not export audio to ") + file.getFullPathName() + LOC_RAW("\nReason: ") + error;
-        ConfirmDialogContent::showMessage(&contentRoot_, LOC(kExportFailed), message);
     }
+    pendingExport_.reset();
+
+    const auto title = succeeded ? LOC_RAW("Export Complete") : LOC(kExportFailed);
+    if (!trackExport) {
+        ConfirmDialogContent::showMessage(&contentRoot_, title, message);
+        return;
+    }
+    juce::Component* focused = juce::Component::getCurrentlyFocusedComponent();
+    if (!focused || !isParentOf(focused))
+        focused = isWorkspaceView_ ? static_cast<juce::Component*>(&arrangementView_) : &pianoRoll_;
+    const juce::Component::SafePointer<juce::Component> returnTo(focused);
+    const auto restoreFocus = [returnTo] {
+        juce::MessageManager::callAsync([returnTo] {
+            if (returnTo && returnTo->isShowing() && returnTo->isEnabled()
+                && !returnTo->isCurrentlyBlockedByAnotherModalComponent())
+                returnTo->grabKeyboardFocus();
+        });
+    };
+    ConfirmDialogContent::launch(new ConfirmDialogContent(title, message,
+        {{LOC(kOK), restoreFocus, true}}, restoreFocus), &contentRoot_);
 }
 
 void OpenTuneAudioProcessorEditor::saveProjectRequested()
@@ -4462,7 +4470,7 @@ void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& 
 {
     using namespace KeyboardTuningCommands;
     ids.add(openNotes, importVocal, playPause, nextNote, previousNote, compareNote);
-    ids.add(trackpadPitch);
+    ids.add(trackpadPitch, exportAlignedTrack);
     for (size_t i = 0; i < noteAdjustments.size(); ++i)
         ids.add(firstNoteAdjustment + static_cast<int>(i));
     for (int id = backFive; id <= resetTrackVolume; ++id)
@@ -4477,6 +4485,8 @@ void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::Appl
     const auto* adjustment = adjustmentForCommand(id);
     if (adjustment)
         info.shortName = LOC_RAW(adjustment->name);
+    else if (id == exportAlignedTrack)
+        info.shortName = LOC_RAW("Export selected track from project start...");
     else if (id == trackpadPitch)
         info.shortName = LOC_RAW("Tune selected note with trackpad");
     else if (const char* name = navigationName(id))
@@ -4522,7 +4532,9 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
     if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive() && !dismissOnboarding())
         return false;
     const auto* adjustment = adjustmentForCommand(id);
-    if (id == openNotes)
+    if (id == exportAlignedTrack)
+        exportAudioRequested(MenuBarComponent::ExportType::Track);
+    else if (id == openNotes)
         openNotesForKeyboard(true);
     else if (id == nextNote || id == previousNote || id == compareNote || id == trackpadPitch || adjustment) {
         enableKeyboardTuning();

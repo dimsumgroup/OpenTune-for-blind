@@ -51,6 +51,8 @@ inline constexpr std::array<NoteAdjustment, 6> noteAdjustments {{
     { "Increase pitch drift by 1%", 'L', true, NoteParameter::Drift, NoteControl::Increase }
 }};
 
+inline constexpr juce::CommandID exportAlignedTrack = firstNoteAdjustment + static_cast<int>(noteAdjustments.size());
+
 inline const NoteAdjustment* adjustmentForCommand(juce::CommandID id)
 {
     const int index = id - firstNoteAdjustment;
@@ -98,6 +100,7 @@ inline juce::KeyPress shortcut(juce::CommandID id)
 {
     const int cmd = juce::ModifierKeys::commandModifier;
     if (id == openNotes) return {'L', cmd, 0};
+    if (id == exportAlignedTrack) return {'E', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == importVocal) return {'I', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == playPause) return {'P', cmd, 0};
     if (id == trackpadPitch) return {'T', cmd | juce::ModifierKeys::shiftModifier, 0};

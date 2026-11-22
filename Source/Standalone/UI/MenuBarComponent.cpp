@@ -138,7 +138,10 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
 
                 juce::PopupMenu exportMenu;
                 exportMenu.addItem(ExportSelectedClip, LOC(kExportSelectedClip));
-                exportMenu.addItem(ExportTrack, LOC(kExportTrack));
+                if (standaloneKeyboardCommands)
+                    exportMenu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::exportAlignedTrack);
+                else
+                    exportMenu.addItem(ExportTrack, LOC(kExportTrack));
                 exportMenu.addItem(ExportBus, LOC(kExportBus));
                 menu.addSubMenu(LOC(kExportAudio), exportMenu);
 

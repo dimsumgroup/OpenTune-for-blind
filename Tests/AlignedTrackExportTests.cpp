@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "Standalone/StandaloneMediaOperations.h"
+#include "Standalone/KeyboardTuningCommands.h"
+#include "Inference/RenderCache.h"
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <cmath>
+#include <cstdio>
+
+using namespace OpenTune;
+namespace media = OpenTune::StandaloneMediaOperations;
+
+namespace {
+constexpr int rate = 44100;
+constexpr int trim = 11025;
+constexpr int vocalFrames = 22050;
+constexpr int entry = 2 * rate;
+
+float tone(int sample, double frequency)
+{
+    return static_cast<float>(0.25 * std::cos(juce::MathConstants<double>::twoPi * sample * frequency / rate));
+}
+
+PlaybackReadSource prepareSource(ContentKey key, const char* name, int frames, double frequency)
+{
+    juce::AudioBuffer<float> audio(1, frames);
+    for (int s = 0; s < frames; ++s)
+        audio.setSample(0, s, tone(s, frequency));
+    OpenTuneAudioProcessor::PreparedImport imported;
+    if (!OpenTuneAudioProcessor::prepareImport(std::move(audio), rate, name, {}, imported))
+        return {};
+    auto snapshot = std::make_shared<EditableContentSnapshot>();
+    snapshot->sourceWindow = imported.sourceWindow;
+    snapshot->audioSampleRate = rate;
+    snapshot->audioBuffer = imported.canonicalAudioBuffer;
+    snapshot->timeGrid = TimeGridSnapshot::makeIdentity(static_cast<double>(frames) / rate);
+    PlaybackReadSource source;
+    source.contentKey = key;
+    source.contentSnapshot = snapshot;
+    source.nativeSource = imported.nativeSource;
+    source.canonicalBuffer = imported.canonicalAudioBuffer;
+    source.canonicalSampleRate = rate;
+    return source;
+}
+}
+
+int main()
+{
+    using namespace KeyboardTuningCommands;
+    if (shortcut(exportAlignedTrack) != juce::KeyPress('E', juce::ModifierKeys::commandModifier
+                                                           | juce::ModifierKeys::shiftModifier, 0))
+        return 1;
+
+    const ContentKey vocalKey{DomainKind::StandaloneClip, 1, 0}, pianoKey{DomainKind::StandaloneClip, 2, 0};
+    auto vocal = prepareSource(vocalKey, "Vocal.wav", rate, 220);
+    auto piano = prepareSource(pianoKey, "Piano.wav", 3 * rate, 660);
+    if (!vocal.hasAudio() || !piano.hasAudio())
+        return 2;
+
+    // Use a deterministic rendered pitch correction so this can run without an inference backend.
+    vocal.renderCache = std::make_shared<RenderCache>();
+    std::vector<float> corrected(vocalFrames);
+    for (int s = 0; s < vocalFrames; ++s)
+        corrected[s] = tone(trim + s, 247);
+    vocal.renderCache->reconcileFullPlanAndRequest({{trim, trim + vocalFrames}}, trim, trim + vocalFrames, 1);
+    const auto jobs = vocal.renderCache->getPendingJobs();
+    if (jobs.size() != 1 || !vocal.renderCache->claimPendingJob(jobs.front())
+        || vocal.renderCache->completeChunkRenderWithAudio(trim, trim + vocalFrames, std::move(corrected),
+                jobs.front().targetRevision) != RenderCache::ChunkRenderResult::Published)
+        return 3;
+
+    StandaloneArrangement arrangement;
+    StandaloneArrangement::Placement voice, accompaniment;
+    voice.contentKey = vocalKey;
+    voice.timelineStartSeconds = 2.0;
+    voice.durationSeconds = 0.5;
+    voice.clipInSeconds = 0.25;
+    voice.gain = 0.5f;
+    accompaniment.contentKey = pianoKey;
+    accompaniment.durationSeconds = 3.0;
+    if (!arrangement.insertPlacement(0, accompaniment) || !arrangement.insertPlacement(1, voice)
+        || !arrangement.setActiveTrack(1) || arrangement.nearestPlacementForSeek(1, 2.2) != voice.placementId)
+        return 4;
+
+    media::ExportTarget target{media::ExportKind::Track, 1, 0, arrangement.getTrackIdentity(1)};
+    const auto lookup = [&](ContentKey key, PlaybackReadSource& out) {
+        if (key != vocalKey && key != pianoKey) return false;
+        out = key == vocalKey ? vocal : piano;
+        return true;
+    };
+
+    // A selection change while the save dialog is open must not change the stem.
+    arrangement.setActiveTrack(0);
+    auto plan = media::buildExportPlan(arrangement, target, lookup);
+    if (plan.clips.size() != 1 || plan.contents != std::vector<ContentKey>{vocalKey})
+        return 5;
+    juce::TemporaryFile dest(".wav");
+    juce::String error;
+    if (!media::writeExportWav(plan, dest.getFile(), Language::English, error)) {
+        std::fprintf(stderr, "WAV export failed: %s\n", error.toRawUTF8());
+        return 6;
+    }
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(dest.getFile().createInputStream().release(), true));
+    if (!reader || reader->lengthInSamples != entry + vocalFrames || reader->sampleRate != rate
+        || reader->numChannels != 1)
+        return 7;
+    juce::AudioBuffer<float> result(1, entry + vocalFrames);
+    if (!reader->read(&result, 0, result.getNumSamples(), 0, true, false) || result.getMagnitude(0, entry) != 0)
+        return 8;
+    for (int s = 0; s < vocalFrames; ++s) {
+        if (std::abs(result.getSample(0, entry + s) - 0.5f * tone(trim + s, 247)) > 1e-6f)
+            return 9;
+    }
+    arrangement.removeTrackAndShift(0, arrangement.getNumTracks());
+    plan = media::buildExportPlan(arrangement, target, lookup);
+    if (plan.target.trackId != 0 || plan.contents != std::vector<ContentKey>{vocalKey})
+        return 10;
+    StandaloneArrangement::Placement missing;
+    missing.contentKey = {DomainKind::StandaloneClip, 3, 0};
+    missing.timelineStartSeconds = 4.0;
+    missing.durationSeconds = 1.0;
+    juce::TemporaryFile incomplete(".wav");
+    if (!arrangement.insertPlacement(0, missing)
+        || media::writeExportWav(media::buildExportPlan(arrangement, target, lookup),
+                                 incomplete.getFile(), Language::English, error)
+        || error.isEmpty() || incomplete.getFile().exists())
+        return 12;
+    arrangement.removeTrackAndShift(0, arrangement.getNumTracks());
+    if (!media::buildExportPlan(arrangement, target, lookup).targetGone)
+        return 11;
+    std::puts("Aligned track export passed: two sources, seek, corrected vocal only, exact leading silence, length and track identity.");
+}
