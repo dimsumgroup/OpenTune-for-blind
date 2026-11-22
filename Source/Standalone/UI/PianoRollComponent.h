@@ -498,6 +498,7 @@ public:
     void startNoteCurve(bool tail);
     void moveCurvePointer();
     void listenAtCurveCursor(bool reposition);
+    void listenToCurveDraft();
     void describeCurveCursor(bool includeHelp = false);
     void commitNoteCurve(const NoteCurveDraft& draft);
     void startPitchPreview(int holdKey);
@@ -519,6 +520,7 @@ public:
         juce::Point<int> lastPointer;
         int pointerRemainderX = 0;
         int pointerRemainderY = 0;
+        bool auditioningDraft = false;
     };
     void seekToFocusedNote(const std::vector<Note>& notes, int index);
     std::optional<double> explicitSeekAnchor_;

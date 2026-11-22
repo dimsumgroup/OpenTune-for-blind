@@ -6171,6 +6171,7 @@ void PianoRollComponent::finishPitchPreview(bool commit)
     auto held = std::move(*pitchPreview_);
     pitchPreview_.reset();
     noteAudition_->stop();
+    if (held.auditioningDraft) stopNotePitchAudition();
     if (!commit || (!held.curve && held.cents == 0) || held.content != editedContentKey_)
         return;
     const auto& indices = interactionState_.noteSelection.selectedIndices;
@@ -6250,6 +6251,13 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
             if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey || code == 'K' || code == 'L') {
                 draft.adjust((code == juce::KeyPress::downKey || code == 'K') ? -step : step);
                 listenAtCurveCursor(false);
+                return true;
+            }
+            if (code == 'P' && mods == juce::ModifierKeys{}) {
+                if (listeningToggleKey_ != code) {
+                    listeningToggleKey_ = code;
+                    listenToCurveDraft();
+                }
                 return true;
             }
             if (code == 'A') { draft.adjust(0); return true; }
@@ -6435,12 +6443,46 @@ void PianoRollComponent::describeCurveCursor(bool includeHelp)
                                         : LOC_RAW("Curve point at {0}, offset {1} cents");
     auto message = Loc::format(pattern, TimelineNavigation::formatTime(time), juce::String(draft.value()));
     if (includeHelp)
-        message << ". " << LOC_RAW("Left and right move in time. Up and down adjust pitch. I reads the point. Return applies. Escape cancels.");
+        message << ". " << LOC_RAW("Left and right move in time. Up and down adjust pitch. I reads the point. Return applies. Escape cancels.")
+                << " " << LOC_RAW("Press P to hear the whole draft.");
     announceForAccessibility(message);
+}
+
+void PianoRollComponent::listenToCurveDraft()
+{
+    const auto snap = readEditedSnapshot();
+    const auto& held = *pitchPreview_;
+    const auto& draft = *held.curve;
+    const auto projection = activeContentProjection();
+    if (!snap || !snap->timeGrid || !snap->pitchCurve || !projection.isValid()
+        || !juce::isPositiveAndBelow(held.index, static_cast<int>(snap->notes.size()))
+        || held.notesRevision != snap->notesRevision || held.pitchRevision != snap->pitchRevision
+        || draft.lastFrame >= static_cast<int>(snap->pitchCurve->size())) {
+        announceForAccessibility(LOC_RAW("No playable note"));
+        return;
+    }
+    const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
+    const auto range = map.audibleNoteRange(snap->notes[held.index]);
+    AuditionPitchContour contour;
+    contour.firstFrame = draft.firstFrame;
+    contour.hz.reserve(static_cast<size_t>(draft.lastFrame - draft.firstFrame + 1));
+    for (int frame = draft.firstFrame; frame <= draft.lastFrame; ++frame)
+        contour.hz.push_back(draft.pitchAt(frame));
+    if (!processor_->auditionDraftCurve(editedContentKey_, snap, map.timelineToSource(range.getStart()),
+                                        map.timelineToSource(range.getEnd()), std::move(contour))) {
+        announceForAccessibility(LOC_RAW("No playable note"));
+        return;
+    }
+    noteAudition_->stop();
+    pitchPreview_->auditioningDraft = true;
 }
 
 void PianoRollComponent::listenAtCurveCursor(bool reposition)
 {
+    if (std::exchange(pitchPreview_->auditioningDraft, false)) {
+        stopNotePitchAudition();
+        reposition = true;
+    }
     const auto snap = readEditedSnapshot();
     if (!snap || !snap->pitchCurve || !snap->audioBuffer) return;
     const auto& draft = *pitchPreview_->curve;
@@ -7052,6 +7094,15 @@ std::unique_ptr<juce::AccessibilityHandler> PianoRollComponent::createAccessibil
             }
             return title;
         }
+
+#if JucePlugin_Build_Standalone
+        juce::String getHelp() const override
+        {
+            if (owner_.pitchPreview_ && owner_.pitchPreview_->curve)
+                return LOC_RAW("Press P to hear the whole draft.");
+            return juce::AccessibilityHandler::getHelp();
+        }
+#endif
 
     private:
         PianoRollComponent& owner_;

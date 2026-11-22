@@ -1175,6 +1175,7 @@ inline juce::String get(Language lang, const char* key)
         { "Export selected track at 48 kHz", "Export selected track at 48 kHz", "以 48 kHz 导出所选轨道", "選択したトラックを48 kHzで書き出す", "Экспортировать выбранную дорожку в 48 кГц", "Exportar la pista seleccionada a 48 kHz" },
         { "Tail starts at {0}, end offset {1} cents", "Tail starts at {0}, end offset {1} cents", "尾段起点 {0}，结尾调整 {1} 音分", "語尾の開始 {0}、終点の調整 {1} セント", "Начало окончания {0}, смещение конца {1} центов", "Inicio del tramo final {0}, ajuste final de {1} cents" },
         { "Curve point at {0}, offset {1} cents", "Curve point at {0}, offset {1} cents", "曲线位置 {0}，音高调整 {1} 音分", "曲線の位置 {0}、調整 {1} セント", "Точка кривой {0}, смещение {1} центов", "Punto de curva en {0}, ajuste de {1} cents" },
+        { "Press P to hear the whole draft.", "Press P to hear the whole draft.", "按 P 试听整粒音的草稿。", "Pでノート全体の下書きを試聴します。", "Нажмите P, чтобы прослушать весь черновик ноты.", "Pulsa P para escuchar el borrador de la nota completa." },
         { "No pitch change", "No pitch change", "音高没有改变", "音高の変更はありません", "Высота не изменилась", "Sin cambios de tono" },
         { "Pitch edit failed", "Pitch edit failed", "音高修改失败", "音高を変更できませんでした", "Не удалось изменить высоту", "No se pudo modificar el tono" },
         { "Start {0}, end {1}, duration {2}", "Start {0}, end {1}, duration {2}", "起点 {0}，终点 {1}，时长 {2}", "開始 {0}、終了 {1}、長さ {2}", "Начало {0}, конец {1}, длительность {2}", "Inicio {0}, fin {1}, duración {2}" },

@@ -111,7 +111,8 @@ NotePitchPreview renderNotePitchPreview(
     const float* originalF0,
     int numOriginalF0Frames,
     double originalF0FrameRate,
-    const std::atomic<bool>* stopRequested)
+    const std::atomic<bool>* stopRequested,
+    const AuditionPitchContour* contour)
 {
     NotePitchPreview preview;
     const auto cancelled = [stopRequested]() {
@@ -121,7 +122,7 @@ NotePitchPreview renderNotePitchPreview(
 
     if (cancelled())
         return preview;
-    if (targetHz <= 0.0f)
+    if (contour == nullptr && targetHz <= 0.0f)
         return preview;
     if (outputSampleRate <= 0.0 || sourceSampleRate <= 0.0)
         return preview;
@@ -133,15 +134,19 @@ NotePitchPreview renderNotePitchPreview(
         || !(originalF0FrameRate > 0.0))
         return preview;
 
+    if (contour && (contour->hz.empty() || contour->firstFrame < 0 || contour->firstFrame >= numOriginalF0Frames
+                    || contour->hz.size() > static_cast<size_t>(numOriginalF0Frames - contour->firstFrame)))
+        return preview;
+
     const int64_t sourceNumSamples = source.getNumSamples();
     const double sourceDuration = TimeCoordinate::samplesToSeconds(
         sourceNumSamples, sourceSampleRate);
 
-    // Preview length: max(note duration, 0.3s), no upper cap, clamped to source.
+    // Preserve the audible selection for a curve. A single target gets a minimum listening window.
     double previewStart = std::max(0.0, startSeconds);
     double previewEnd = std::min(endSeconds, sourceDuration);
-    previewEnd = std::max(previewEnd,
-        std::min(previewStart + kMinPreviewSeconds, sourceDuration));
+    if (contour == nullptr)
+        previewEnd = std::max(previewEnd, std::min(previewStart + kMinPreviewSeconds, sourceDuration));
     if (!(previewEnd > previewStart))
         return preview;
 
@@ -182,7 +187,13 @@ NotePitchPreview renderNotePitchPreview(
             return preview;
         if (originalF0[static_cast<size_t>(i)] > 0.0f)
         {
-            targetF0[static_cast<size_t>(i)] = targetHz;
+            if (contour == nullptr) {
+                targetF0[static_cast<size_t>(i)] = targetHz;
+            } else {
+                const int index = i - contour->firstFrame;
+                if (index >= 0 && static_cast<size_t>(index) < contour->hz.size())
+                    targetF0[static_cast<size_t>(i)] = contour->hz[static_cast<size_t>(index)];
+            }
             hasVoicedFrame = true;
         }
         else
@@ -190,25 +201,29 @@ NotePitchPreview renderNotePitchPreview(
             targetF0[static_cast<size_t>(i)] = 0.0f;
         }
     }
-    if (!hasVoicedFrame)
+    if (!hasVoicedFrame && contour == nullptr)
         return preview; // Never play unshifted audio as a "preview".
 
     if (cancelled())
         return preview;
 
     PhaseVocoderPitchShifter shifter(sourceSampleRate);
-    std::vector<float> shifted = shifter.render(
-        source.getReadPointer(0),
-        static_cast<int>(sourceNumSamples),
-        static_cast<int>(startSample),
-        static_cast<int>(outputCount),
-        originalF0,
-        targetF0.data(),
-        numOriginalF0Frames,
-        originalF0FrameRate,
-        stopRequested);
-    if (shifted.size() != static_cast<size_t>(outputCount))
-        return preview;
+    const int channels = contour ? source.getNumChannels() : 1;
+    std::vector<float> shifted;
+    for (int channel = 0; channel < channels; ++channel) {
+        auto part = shifter.render(source.getReadPointer(channel), static_cast<int>(sourceNumSamples),
+                                   static_cast<int>(startSample), static_cast<int>(outputCount),
+                                   originalF0, targetF0.data(), numOriginalF0Frames, originalF0FrameRate,
+                                   stopRequested);
+        if (part.size() != static_cast<size_t>(outputCount) || cancelled())
+            return preview;
+        if (channel == 0)
+            shifted = std::move(part);
+        else
+            juce::FloatVectorOperations::add(shifted.data(), part.data(), static_cast<int>(outputCount));
+    }
+    if (channels > 1)
+        juce::FloatVectorOperations::multiply(shifted.data(), 1.0f / channels, static_cast<int>(outputCount));
 
     if (cancelled())
         return preview;
@@ -279,7 +294,8 @@ void NotePitchAudition::request(PlaybackReadSource source,
                                 double startSeconds,
                                 double endSeconds,
                                 float targetHz,
-                                double outputSampleRate)
+                                double outputSampleRate,
+                                AuditionPitchContour contour)
 {
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
@@ -291,6 +307,7 @@ void NotePitchAudition::request(PlaybackReadSource source,
         pending_.startSeconds = startSeconds;
         pending_.endSeconds = endSeconds;
         pending_.targetHz = targetHz;
+        pending_.contour = std::move(contour);
         pending_.outputSampleRate = outputSampleRate;
         pending_.targetRegion = nextTargetRegion_.load(std::memory_order_acquire);
         pending_.generation = generation;
@@ -517,7 +534,7 @@ void NotePitchAudition::run()
                 request.targetHz,
                 request.outputSampleRate,
                 originalF0, numOriginalF0Frames, originalF0FrameRate,
-                &stopRequested_);
+                &stopRequested_, request.contour.hz.empty() ? nullptr : &request.contour);
         }
 
         auto& slot = slots_[static_cast<size_t>(slotIndex)];

@@ -19,19 +19,19 @@ struct NotePitchPreview {
     double sampleRate = 0.0;
 };
 
+// A read-only snapshot of the draft on the source F0 grid, used for one audition.
+struct AuditionPitchContour {
+    int firstFrame = 0;
+    std::vector<float> hz;
+};
+
 /// Render one output-side note pitch audition snippet (no cache writes, no disk).
 ///
-/// Reads channel 0 of @p source between @p startSeconds and @p endSeconds
-/// (source/content seconds at @p sourceSampleRate). @p originalF0 with
-/// @p numOriginalF0Frames at @p originalF0FrameRate is the complete source F0
-/// track; its time origin is zero, matching @p source. The preview range is
-/// shifted to a constant @p targetHz by PhaseVocoderPitchShifter on the native
-/// source rate, while all frames outside the range keep their original F0 as
-/// neutral phase context. The result is resampled to @p outputSampleRate.
-/// The returned preview is at least 0.3 s long (or the note duration, whichever
-/// is longer) and clamped to the source buffer duration. Returns an empty
-/// preview on invalid input, when every frame in the preview range is unvoiced,
-/// or when @p stopRequested is observed set (cooperative cancellation).
+/// Source times and the original F0 grid share time zero. A constant target uses
+/// channel zero and a minimum 0.3-second window. A draft uses its exact audible
+/// source range, follows the supplied F0 frames, and mixes all channels to mono.
+/// The phase vocoder preserves timing on the source grid. Invalid input or
+/// cooperative cancellation returns an empty preview.
 NotePitchPreview renderNotePitchPreview(
     const juce::AudioBuffer<float>& source,
     double sourceSampleRate,
@@ -42,7 +42,8 @@ NotePitchPreview renderNotePitchPreview(
     const float* originalF0,
     int numOriginalF0Frames,
     double originalF0FrameRate,
-    const std::atomic<bool>* stopRequested = nullptr);
+    const std::atomic<bool>* stopRequested = nullptr,
+    const AuditionPitchContour* contour = nullptr);
 
 /**
  * NotePitchAudition - output-side, non-persistent note transposition audition.
@@ -66,7 +67,8 @@ public:
                  double startSeconds,
                  double endSeconds,
                  float targetHz,
-                 double outputSampleRate);
+                 double outputSampleRate,
+                 AuditionPitchContour contour = {});
 
     /// Stop auditioning: drop pending work and fade all voices out.
     void stop();
@@ -115,6 +117,7 @@ private:
         double startSeconds = 0.0;
         double endSeconds = 0.0;
         float targetHz = 0.0f;
+        AuditionPitchContour contour;
         double outputSampleRate = 0.0;
         const void* targetRegion = nullptr;
         uint64_t generation = 0;

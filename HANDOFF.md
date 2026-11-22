@@ -60,7 +60,7 @@ OpenDyne 的 Shift 加 K 減少這粒音的音高漂移，Shift 加 L 增加，�
 左右方向鍵每次移一個音高分析格，加 Shift 每次移十格。上下方向鍵每次調一音分，加 Shift 每次調十音分。K 和 L 也可降低和提高。按 A 在當前位置固定一個點。程式會連接相鄰的點。例如只改中段，可以在中段之前按 A，在中段把音高推高，再在中段之後按 A 固定原有的音高。按 I 可讀出當前的工程時間及調整音分。若 VoiceOver 的觸控板手勢接管了指標，整個流程亦可用這組鍵完成。
 
 4. 試聽及套用
-移動時會循環試聽當前位置附近的一小段人聲。這是即時變速試聽。進入模式時會有操作提示，調音期間可按 I 查詢。按 Return 套用整條線，Escape 放棄；焦點離開 Notes 時，未套用的試調亦會取消。套用後按 Command 加 Shift 加 P，先聽原唱，再聽正式修音，或按空白鍵從目前的人聲位置跟伴奏合聽。Command 加 Z 可一次撤銷整次畫線。
+移動時會循環試聽當前位置附近的一小段人聲。這是即時變速試聽。進入模式時會有操作提示，調音期間可按 I 查詢。在畫線或尾音模式，單按 P，會從這粒音可聽部分的開頭到結尾試播整份草稿一次。試聽使用原始錄音的時間，兩點之間的滑音也會播出。聽完可再按 P 重播，或用方向鍵、觸控板接着改，焦點會留在剛才的位置。按 Return 套用整條線，Escape 放棄；焦點離開 Notes 時，未套用的試調亦會取消。套用後按 Command 加 Shift 加 P，先聽原唱，再聽正式修音，或按空白鍵從目前的人聲位置跟伴奏合聽。Command 加 Z 可一次撤銷整次畫線。
 
 5. 只調尾音
 選一粒音，按 Command 加 Shift 加 Y。預設從這粒音可聽部分約四分之三處開始。左右鍵調尾段起點，上下鍵或 K、L 調尾端升降的音分。這個調整從起點逐漸加到尾端，可保留原本的滑音和顫音。按 I 讀出起點和尾端音分，Return 套用，Escape 取消。
@@ -83,6 +83,8 @@ Linux regression checks cover Notes shortcut-to-command mapping, start and end e
 The Linux `AlignedTrackExportTests` fixture prepares vocal and accompaniment inputs through the import preparation code, seeks on the vocal track, publishes deterministic corrected samples into the render cache, then writes and reads a real WAV. It checks every sample of a trimmed, attenuated vocal starting at two seconds, the silent lead-in, exclusion of the accompaniment, file length, stable selection after a track switch or removal, and rejection of missing audio. The fixture exercises cached output; singer audio, live neural rendering and the native macOS save dialog and VoiceOver focus are pending real-device checks.
 
 Curve and tail editing reuse the manual pitch-correction transaction and its undo. ManualCorrectionEditTests exercises absolute-pitch horizontal and reverse strokes, interpolation, untouched frames, and a tail ramp over a varying baseline. AlignedTrackExportTests checks real WAV data at both rates, including duration and pitch after conversion. The 48 kHz file is produced by resampling the existing 44.1 kHz render. The project uses the same placement split planner for keyboard and visual edits.
+
+The P key inside a curve or tail draft queues a temporary phase-vocoder audition of the audible note on its source time grid. It reads the drawn absolute F0 values and uses the local loop again on the next edit. No pitch transaction is submitted. HeldVocalPreviewTests measures three sections of the draft from stereo PCM at a different output rate, checks long and short notes and cancellation. A cloud worker check exercised replacement and stop during a one-shot audition.
 
 ## Next task
 

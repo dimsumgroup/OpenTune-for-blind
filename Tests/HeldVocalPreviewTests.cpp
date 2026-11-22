@@ -1,10 +1,55 @@
 #include "Utils/NoteAudition.h"
+#include "Audio/NotePitchAudition.h"
+#include "Standalone/NoteCurveDraft.h"
 #include "Standalone/TrackpadPitchGesture.h"
 #include <cmath>
 #include <cstdio>
 
+// Render an unsaved three-point gesture on a five-second note, then check its
+// pitch from the PCM at device rate. The note starts inside a larger recording.
+static bool checkDraftAudition()
+{
+    using namespace OpenTune;
+    constexpr int rate = 24000, deviceRate = 48000, framesPerSecond = 100;
+    juce::AudioBuffer<float> input(2, 6 * rate);
+    input.clear();
+    for (int i = 0; i < input.getNumSamples(); ++i)
+        input.setSample(1, i, 0.4f * std::sin(juce::MathConstants<double>::twoPi * 220 * i / rate));
+    std::vector<float> dry(600, 220);
+    NoteCurveDraft draft(50, std::vector<float>(500, 220), 220, false);
+    draft.draw(140, 0);
+    draft.draw(10, 1200);
+    draft.draw(180, 0);
+    draft.draw(10, -1200);
+    AuditionPitchContour contour;
+    contour.firstFrame = draft.firstFrame;
+    for (int f = draft.firstFrame; f <= draft.lastFrame; ++f)
+        contour.hz.push_back(draft.pitchAt(f));
+    const auto render = [&](double start, double end, const std::atomic<bool>* cancel) {
+        return renderNotePitchPreview(input, rate, start, end, 0, deviceRate, dry.data(),
+                                      static_cast<int>(dry.size()), framesPerSecond, cancel, &contour);
+    };
+    const auto preview = render(0.5, 5.5, nullptr);
+    if (preview.sampleRate != deviceRate || preview.mono.size() != 5 * deviceRate) return false;
+    const auto crossings = [&](int second) {
+        int count = 0;
+        for (int i = second * deviceRate + 1; i <= second * deviceRate + deviceRate / 2; ++i)
+            if (preview.mono[i - 1] <= 0 && preview.mono[i] > 0) ++count;
+        return count;
+    };
+    const std::atomic<bool> cancelled{true};
+    return std::abs(crossings(0) - 110) <= 3 && std::abs(crossings(2) - 220) <= 3
+        && std::abs(crossings(4) - 110) <= 3 && render(0.5, 0.625, nullptr).mono.size() == deviceRate / 8
+        && render(0.5, 5.5, &cancelled).mono.empty() && draft.cursor == 390;
+}
+
 int main()
 {
+    if (!checkDraftAudition()) {
+        std::fputs("Whole draft pitch or duration failed.\n", stderr);
+        return 11;
+    }
+    std::puts("Whole draft passed: source offset, pitch rise and fall, device rate, short/long notes and cancellation.");
     constexpr int rate = 48000;
     constexpr float backing = 0.125f;
     const OpenTune::ContentKey vocal{OpenTune::DomainKind::StandaloneClip, 1, 0};

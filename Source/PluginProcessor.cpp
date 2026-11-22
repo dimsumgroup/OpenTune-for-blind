@@ -4122,6 +4122,23 @@ void OpenTuneAudioProcessor::auditionNotePitch(ContentKey key, double startSecon
                                static_cast<double>(getSampleRate()));
 }
 
+#if JucePlugin_Build_Standalone
+bool OpenTuneAudioProcessor::auditionDraftCurve(ContentKey key, const std::shared_ptr<const EditableContentSnapshot>& snapshot,
+                                               double startSeconds, double endSeconds, AuditionPitchContour contour)
+{
+    const auto* service = resolveReadableContentRenderService(key);
+    PlaybackReadSource source;
+    if (!service || !snapshot || !service->getPlaybackReadSource(key, source) || !source.hasAudio()
+        || !source.canonicalBuffer || !source.contentSnapshot || getSampleRate() <= 0.0
+        || source.contentSnapshot->contentRevision != snapshot->contentRevision
+        || endSeconds <= startSeconds || contour.hz.empty())
+        return false;
+    notePitchAudition_.request(std::move(source), startSeconds, endSeconds, 0.0f,
+                               getSampleRate(), std::move(contour));
+    return true;
+}
+#endif
+
 void OpenTuneAudioProcessor::stopNotePitchAudition()
 {
 #if JucePlugin_Enable_ARA
