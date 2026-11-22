@@ -2,9 +2,13 @@
 
 ## Current checkpoint
 
-Use the `voiceover-handoff` branch. The portable handoff starts at `8acbe61`, based on upstream OpenTune 1.8.2 at `237d6c2`. Subsequent changes build on that handoff. Run `git log -2 --oneline` and `git status --short` from this directory before changing anything.
+Use the `voiceover-handoff` branch. The original portable handoff was `8acbe61`, based on upstream OpenTune 1.8.2 at `237d6c2`. The complete clip-editing feature checkpoint is `f11622b`. The archive also contains the later handoff documentation commit. Run `git log --oneline` and `git status --short` from this directory before changing anything. The archive includes a working Git checkout with all VoiceOver commits from that baseline. Earlier upstream history is outside its shallow boundary.
 
 The standalone app is the main development target. The blind user works on a Mac with VoiceOver and uses Logic Pro. OpenDyne is note-oriented and is the user's usual starting point. OpenTune is oriented toward the continuous pitch curve. Both share part of the piano roll.
+
+Start with [the Mac test checklist](VERIFYING.zh-Hant.md). The last identifiable user-tested workflow was the early standalone version with keyboard tuning and playhead/note focus following. The exact tested commit is unknown. Treat later functionality as awaiting Mac confirmation even where Linux checks passed. Earlier Logic AU reports included intermittent empty note lists on recapture and after losing focus. There is no later user confirmation that this is resolved.
+
+To continue in another coding tool, open this `OpenTune/` directory as the Git working tree. Keep the outer folder together for the Mac wrappers and runtime assets. The official upstream repository is `https://github.com/YuFeng926/OpenTune`.
 
 ## Working paths
 
@@ -101,7 +105,15 @@ Command 加 Option 加 E 匯出所選軌道為 48 kHz WAV。Command 加 Shift �
 
 The user reported that playback and tuning focus following appeared to work, and that holding L audibly raised the pitch. Cloud checks passed for `StandaloneClipNavigationTests`, `AccessibleNoteControlTests` and `HeldVocalPreviewTests` during development, plus syntax checks for changed standalone UI files. The track mix update was checked for packaging and shortcut mapping. Actual macOS VoiceOver focus and speech for the track mix menu and panel still need a Mac check. Native macOS and Logic integration were not built or run in the Linux workspace.
 
-The CMake test option is `OPENTUNE_BUILD_TESTS=ON`. Configure a test build using the same Mac dependencies and options as the build scripts, add that option, build the relevant targets, and run the above cases with CTest. Test with two tracks and at least two vocal clips. Verify selection, a seek across clips, held pitch audition, playback with the accompaniment, track mix feedback and undo.
+The CMake test option is `OPENTUNE_BUILD_TESTS=ON`. After the first successful Mac build, the following can be run from the outer folder. The existing CMake cache supplies the dependency locations and architecture settings.
+
+```sh
+cmake -S OpenTune -B Build-cache/au -DOPENTUNE_BUILD_TESTS=ON
+cmake --build Build-cache/au --target OpenTuneStandaloneClipNavigationTests OpenTuneAccessibleNoteControlTests OpenTuneHeldVocalPreviewTests OpenTuneAlignedTrackExportTests
+ctest --test-dir Build-cache/au --output-on-failure -R 'StandaloneClipNavigationTests|AccessibleNoteControlTests|HeldVocalPreviewTests|AlignedTrackExportTests'
+```
+
+If the build script installed CMake and Ninja in a virtual environment, first run `source Build-cache/build-tools/bin/activate` in Terminal. On Mac, test with two tracks and at least two vocal clips. Verify selection, a seek across clips, held pitch audition, playback with the accompaniment, track mix feedback and undo.
 
 The original/tuned comparison is built as one audio-thread audition from identical source ranges. The first half is dry. The second uses the settled canonical render and the note volume envelope. Cloud checks cover the order, pause, duration cap, source offset, playback cancellation, and cent edits in both schemes. Verify Command + Shift + P and File → Compare original and tuned note with macOS VoiceOver, including immediately after releasing L while a new render is pending. Also try switching notes or starting arrangement playback during the wait.
 
@@ -125,4 +137,4 @@ The tool review found remaining pointer workflows for OpenTune's free placement 
 
 ## Next task
 
-On macOS when available, check the new commands in both editing schemes, actual VoiceOver speech and trackpad pointer delivery, and compare a drawn vocal with its rendered result. Check focus after splitting and re-import the 48 kHz stem at the matching origin in Logic.
+On macOS when available, follow the checklist in order. Capture a repeatable starting point before adding features to the keyboard workflows. The open accessibility work includes free note and independent anchor creation, erasing a range outside the note draft, and editing several time handles together.
