@@ -59,13 +59,20 @@ OpenDyne 的 Shift 加 K 減少這粒音的音高漂移，Shift 加 L 增加，�
 3. 用鍵盤落點
 左右方向鍵每次移一個音高分析格，加 Shift 每次移十格。上下方向鍵每次調一音分，加 Shift 每次調十音分。K 和 L 也可降低和提高。按 A 在當前位置固定一個點。程式會連接相鄰的點。例如只改中段，可以在中段之前按 A，在中段把音高推高，再在中段之後按 A 固定原有的音高。按 I 可讀出當前的工程時間及調整音分。若 VoiceOver 的觸控板手勢接管了指標，整個流程亦可用這組鍵完成。
 
-4. 試聽及套用
-移動時會循環試聽當前位置附近的一小段人聲。這是即時變速試聽。進入模式時會有操作提示，調音期間可按 I 查詢。在畫線或尾音模式，單按 P，會從這粒音可聽部分的開頭到結尾試播整份草稿一次。試聽使用原始錄音的時間，兩點之間的滑音也會播出。聽完可再按 P 重播，或用方向鍵、觸控板接着改，焦點會留在剛才的位置。按 Return 套用整條線，Escape 放棄；焦點離開 Notes 時，未套用的試調亦會取消。套用後按 Command 加 Shift 加 P，先聽原唱，再聽正式修音，或按空白鍵從目前的人聲位置跟伴奏合聽。Command 加 Z 可一次撤銷整次畫線。
+4. 在草稿內逐點修改
+在畫線模式，按左方括號（[）跳到上一個已畫的點，右方括號（]）跳到下一個。每次跳點會讀出工程時間和音分。按上下方向鍵可微調這個點，按 Mac 鍵盤的 Delete 可刪除它，游標會留在同一時間。如果兩旁仍有點，程式會重新連接它們。按 I 可再聽一次時間和音分。
 
-5. 只調尾音
-選一粒音，按 Command 加 Shift 加 Y。預設從這粒音可聽部分約四分之三處開始。左右鍵調尾段起點，上下鍵或 K、L 調尾端升降的音分。這個調整從起點逐漸加到尾端，可保留原本的滑音和顫音。按 I 讀出起點和尾端音分，Return 套用，Escape 取消。
+按 Command 加 Z 撤銷上一次草稿修改，Command 加 Shift 加 Z 重做。連續移動觸控板指標算一筆。停約 0.4 秒再移動會開始新一筆。按住觸控板拖動時，放開就結束這一筆。用方向鍵純粹前後移動找位置，之後依然可以撤銷上一筆畫線。
 
-6. 片段及 Logic 匯出
+5. 比較原唱、草稿和前後音
+畫線或調尾音期間，按 P 可從頭到尾試聽這粒人聲的草稿。按 Shift 加 P 會先播同一段原唱，停四分之一秒，再播草稿。想聽這粒音與前後兩粒音怎樣接起來，按 H。程式會連同片段內上一粒和下一粒可聽的人聲一起播。在第一粒或最後一粒音，只會加入有的那一邊。Shift 加 H 會先播這段原唱，再播帶草稿的同一段。這些試聽保留游標位置，可以聽完即改。按 F1 可聽快捷鍵提示；若 Mac 將 F1 設為亮度鍵，可按 Fn 加 F1。
+
+按 Return 把草稿套用到工程。套用後，Command 加 Z 可撤銷整次修音。按空白鍵可從目前的人聲位置跟伴奏合聽。要放棄草稿，按 Escape。離開 Notes 焦點也會取消未套用的草稿。
+
+6. 只調尾音
+選一粒音，按 Command 加 Shift 加 Y。預設從這粒音可聽部分約四分之三處開始。左右鍵調尾段起點，上下鍵或 K、L 調尾端升降的音分。這個調整從起點逐漸加到尾端，可保留原本的滑音和顫音。尾音模式可撤銷或重做起點與音分的修改。按 I 讀出起點和尾端音分，Return 套用，Escape 取消。
+
+7. 片段及 Logic 匯出
 Command 加 Shift 加 R 讀出所選片段的軌號、片段編號、起點、終點及長度。
 Command 加 G 可輸入工程時間。Command 加 Shift 加 X 在播放頭附近的音高分析格分割所選片段，並讀出實際分割時間。分割點兩邊各需超過 0.1 秒，並且片段已完成音高分析。已做時間伸縮的片段受原版分割功能限制。Command 加 Z 可撤銷分割。
 Command 加 Option 加 E 匯出所選軌道為 48 kHz WAV。Command 加 Shift 加 E 匯出 44.1 kHz WAV。兩者都從工程零秒開始。48 kHz 片段和總混音亦可從 File、Export Audio、48 kHz 選取。
@@ -85,6 +92,8 @@ The Linux `AlignedTrackExportTests` fixture prepares vocal and accompaniment inp
 Curve and tail editing reuse the manual pitch-correction transaction and its undo. ManualCorrectionEditTests exercises absolute-pitch horizontal and reverse strokes, interpolation, untouched frames, and a tail ramp over a varying baseline. AlignedTrackExportTests checks real WAV data at both rates, including duration and pitch after conversion. The 48 kHz file is produced by resampling the existing 44.1 kHz render. The project uses the same placement split planner for keyboard and visual edits.
 
 The P key inside a curve or tail draft queues a temporary phase-vocoder audition of the audible note on its source time grid. It reads the drawn absolute F0 values and uses the local loop again on the next edit. No pitch transaction is submitted. HeldVocalPreviewTests measures three sections of the draft from stereo PCM at a different output rate, checks long and short notes and cancellation. A cloud worker check exercised replacement and stop during a one-shot audition.
+
+Draft-local edits are stored as changed points per stroke. Undo restores the points removed by a reverse stroke and returns the editing cursor. Point visits and single-note or contextual auditions do not commit an edit. ManualCorrectionEditTests covers grouped strokes, deletion, redo invalidation, and tail history. AccessibleNoteControlTests checks the audible bounds of neighbouring notes, including a trimmed placement. HeldVocalPreviewTests measures the original pitch, the quarter-second silence and the draft samples in the comparison. Real macOS VoiceOver input and physical trackpad grouping still need a device check.
 
 ## Next task
 

@@ -688,8 +688,14 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     menuBar_.makeClipMenu = [this] { return makeClipMenu(); };
 
     // Undo/Redo 菜单项实时反映撤销栈状态
-    menuBar_.canUndoQuery = [this]() { return processorRef_.getUndoManager().canUndo(); };
-    menuBar_.canRedoQuery = [this]() { return processorRef_.getUndoManager().canRedo(); };
+    menuBar_.canUndoQuery = [this]() {
+        if (const auto* draft = pianoRoll_.currentDraft()) return draft->canUndo();
+        return processorRef_.getUndoManager().canUndo();
+    };
+    menuBar_.canRedoQuery = [this]() {
+        if (const auto* draft = pianoRoll_.currentDraft()) return draft->canRedo();
+        return processorRef_.getUndoManager().canRedo();
+    };
 
 #if JUCE_MAC
     // Populate the macOS system menu bar with File/Edit/View menus.
@@ -3702,9 +3708,15 @@ void OpenTuneAudioProcessorEditor::afterUndoRedo()
     syncActiveSelectionFromProcessor();
 }
 
-void OpenTuneAudioProcessorEditor::undoRequested() { performUndoRedoAction(true); }
+void OpenTuneAudioProcessorEditor::undoRequested()
+{
+    if (!pianoRoll_.handleDraftHistory(true)) performUndoRedoAction(true);
+}
 
-void OpenTuneAudioProcessorEditor::redoRequested() { performUndoRedoAction(false); }
+void OpenTuneAudioProcessorEditor::redoRequested()
+{
+    if (!pianoRoll_.handleDraftHistory(false)) performUndoRedoAction(false);
+}
 
 void OpenTuneAudioProcessorEditor::languageChanged(Language newLanguage)
 {

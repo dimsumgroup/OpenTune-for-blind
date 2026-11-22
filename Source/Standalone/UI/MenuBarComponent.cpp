@@ -190,8 +190,14 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
         {
             const bool canUndo = canUndoQuery ? canUndoQuery() : true;
             const bool canRedo = canRedoQuery ? canRedoQuery() : true;
-            menu.addItem(EditUndo, LOC(kUndo) + "  (Ctrl+Z)", canUndo);
-            menu.addItem(EditRedo, LOC(kRedo) + "  (Ctrl+Shift+Z)", canRedo);
+            const auto shortcuts = processor_.getAppPreferences().getState().shared.shortcuts;
+            const auto label = [&](const juce::String& name, KeyShortcutConfig::ShortcutId id) {
+                const auto keys = KeyShortcutConfig::toCanonicalString(KeyShortcutConfig::getShortcutBinding(shortcuts, id))
+                                      .replace("|", ", ");
+                return keys.isEmpty() ? name : name + "  (" + keys + ")";
+            };
+            menu.addItem(EditUndo, label(LOC(kUndo), KeyShortcutConfig::ShortcutId::Undo), canUndo);
+            menu.addItem(EditRedo, label(LOC(kRedo), KeyShortcutConfig::ShortcutId::Redo), canRedo);
             break;
         }
         case 2:  // View

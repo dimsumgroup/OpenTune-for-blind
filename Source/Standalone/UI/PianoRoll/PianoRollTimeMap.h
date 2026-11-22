@@ -46,6 +46,25 @@ struct PianoRollTimeMap
         return {start, std::max(start, end)};
     }
 
+    juce::Range<double> noteAuditionRange(const std::vector<Note>& notes, int selected, bool withNeighbours) const
+    {
+        if (!juce::isPositiveAndBelow(selected, static_cast<int>(notes.size()))) return {};
+        auto range = audibleNoteRange(notes[selected]);
+        if (range.isEmpty() || !withNeighbours) return range;
+
+        const auto key = std::make_pair(notes[selected].startTime, selected);
+        std::optional<std::pair<double, int>> previous, next;
+        for (int i = 0; i < static_cast<int>(notes.size()); ++i) {
+            if (i == selected || audibleNoteRange(notes[i]).isEmpty()) continue;
+            const auto candidate = std::make_pair(double(notes[i].startTime), i);
+            if (candidate < key && (!previous || candidate > *previous)) previous = candidate;
+            if (candidate > key && (!next || candidate < *next)) next = candidate;
+        }
+        if (previous) range = range.getUnionWith(audibleNoteRange(notes[previous->second]));
+        if (next) range = range.getUnionWith(audibleNoteRange(notes[next->second]));
+        return range;
+    }
+
     int nearestPlayableNote(const std::vector<Note>& notes, double time, int preferred) const
     {
         int best = -1;

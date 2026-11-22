@@ -38,6 +38,20 @@ int main()
         notes[1].startTime = 0.25; notes[1].endTime = 1.5;
         notes[2].startTime = 0.1; notes[2].endTime = 0.2;
         notes[3].startTime = 5.5; notes[3].endTime = 5.8;
+        const auto around = map.noteAuditionRange(notes, 0, true);
+        check(close(around.getStart(), 20.0) && around.getEnd() == map.audibleNoteRange(notes[0]).getEnd(),
+              "context finds an audible predecessor in unsorted, trimmed, time-stretched notes");
+        check(map.noteAuditionRange(notes, 2, true).isEmpty(), "a trimmed-out target has no context");
+        std::vector<Note> run(5);
+        for (int i = 0; i < 5; ++i) {
+            run[i].startTime = 1.0 + 0.25 * i;
+            run[i].endTime = run[i].startTime + 0.2;
+        }
+        check(map.noteAuditionRange(run, 2, true)
+                  == map.audibleNoteRange(run[1]).getUnionWith(map.audibleNoteRange(run[3])),
+              "context includes one neighbour on either side");
+        check(map.noteAuditionRange(run, 2, false) == map.audibleNoteRange(run[2]),
+              "single-note audition retains its original bounds");
         check(map.selectedPlaybackStart(notes, {0}) == 22.0, "play from focused warped note on project timeline");
         check(map.selectedPlaybackStart(notes, {0, 1}) == 20.0, "play from first audible part of group");
         check(!map.selectedPlaybackStart(notes, {2, 3, -1, 10}), "trimmed or stale notes do not seek to zero");

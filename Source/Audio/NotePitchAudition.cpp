@@ -237,6 +237,20 @@ NotePitchPreview renderNotePitchPreview(
     if (output.empty() || cancelled())
         return preview;
 
+    std::vector<float> original;
+    if (contour && contour->compareOriginal) {
+        std::vector<float> mono(static_cast<size_t>(outputCount), 0.0f);
+        for (int ch = 0; ch < channels; ++ch) {
+            if (cancelled()) return preview;
+            juce::FloatVectorOperations::addWithMultiply(mono.data(), source.getReadPointer(ch, static_cast<int>(startSample)),
+                                                        1.0f / channels, static_cast<int>(outputCount));
+        }
+        original = outputSampleRate == sourceSampleRate ? std::move(mono)
+            : resampleMono(mono.data(), mono.size(), static_cast<int>(sourceSampleRate),
+                           static_cast<int>(outputSampleRate), stopRequested);
+        if (cancelled() || original.size() != output.size()) return preview;
+    }
+
     // Fixed gain + 10 ms half-cosine fade in/out. If the snippet is too short
     // for two fades, use half the length per fade.
     const int numSamples = static_cast<int>(output.size());
@@ -255,7 +269,19 @@ NotePitchPreview renderNotePitchPreview(
             const double t = static_cast<double>(numSamples - 1 - i) / fadeLen;
             env = static_cast<float>(0.5 - 0.5 * std::cos(t * juce::MathConstants<double>::pi));
         }
-        output[static_cast<size_t>(i)] *= kPreviewGain * env;
+        const float gain = kPreviewGain * env;
+        output[static_cast<size_t>(i)] *= gain;
+        if (!original.empty()) original[static_cast<size_t>(i)] *= gain;
+    }
+
+    if (!original.empty()) {
+        const auto gap = static_cast<size_t>(std::llround(0.25 * outputSampleRate));
+        const auto total = original.size() + gap + output.size();
+        if (total > static_cast<size_t>(std::numeric_limits<int>::max()) || cancelled()) return preview;
+        original.reserve(total);
+        original.resize(original.size() + gap, 0.0f);
+        original.insert(original.end(), output.begin(), output.end());
+        output = std::move(original);
     }
 
     preview.mono = std::move(output);

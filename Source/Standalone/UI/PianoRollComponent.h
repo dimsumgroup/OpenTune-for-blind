@@ -498,8 +498,13 @@ public:
     void startNoteCurve(bool tail);
     void moveCurvePointer();
     void listenAtCurveCursor(bool reposition);
-    void listenToCurveDraft();
-    void describeCurveCursor(bool includeHelp = false);
+    void listenToCurveDraft(bool withNeighbours, bool compareOriginal);
+    bool handleDraftHistory(bool undo);
+    const NoteCurveDraft* currentDraft() const {
+        return pitchPreview_ && pitchPreview_->curve ? &*pitchPreview_->curve : nullptr;
+    }
+    juce::String curveDraftHelp() const;
+    void describeCurveCursor(bool includeHelp = false, const juce::String& action = {});
     void commitNoteCurve(const NoteCurveDraft& draft);
     void startPitchPreview(int holdKey);
     void updatePreviewCents(int cents);
@@ -520,6 +525,7 @@ public:
         juce::Point<int> lastPointer;
         int pointerRemainderX = 0;
         int pointerRemainderY = 0;
+        double lastStrokeMoveMs = 0;
         bool auditioningDraft = false;
     };
     void seekToFocusedNote(const std::vector<Note>& notes, int index);

@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -43,33 +45,137 @@ public:
     int value() const {
         return tailOnly ? tailCents : int(std::lround(cents(reference(pitchAt(cursor))) - cents(reference(original(cursor)))));
     }
-    void move(int frames) { cursor = std::clamp(cursor + frames, firstFrame, lastFrame); }
+    void move(int frames) {
+        endStroke();
+        if (tailOnly) beginEdit();
+        moveCursor(frames);
+        endStroke();
+    }
 
     void adjust(int delta) {
+        endStroke();
+        beginEdit();
         if (tailOnly) tailCents = std::clamp(tailCents + delta, -1200, 1200);
-        else points[cursor] = bounded(cents(reference(pitchAt(cursor))) + delta);
+        else writePoint(cursor, bounded(cursorCents() + delta));
+        endStroke();
     }
 
     void draw(int frames, int verticalCents) {
+        beginEdit();
         if (tailOnly) {
-            move(frames);
-            adjust(verticalCents);
+            moveCursor(frames);
+            tailCents = std::clamp(tailCents + verticalCents, -1200, 1200);
             return;
         }
         const int from = cursor;
-        const float pitch = cents(reference(pitchAt(from)));
-        move(frames);
+        const float pitch = cursorCents();
+        moveCursor(frames);
         if (cursor != from) {
-            points.erase(points.upper_bound(std::min(from, cursor)), points.lower_bound(std::max(from, cursor)));
-            points[from] = pitch;
+            auto middle = points.upper_bound(std::min(from, cursor));
+            const int end = std::max(from, cursor);
+            while (middle != points.end() && middle->first < end) {
+                active->previous.try_emplace(middle->first, middle->second);
+                middle = points.erase(middle);
+            }
+            writePoint(from, pitch);
         }
-        points[cursor] = bounded(pitch + verticalCents);
+        writePoint(cursor, bounded(pitch + verticalCents));
+    }
+
+    bool jumpToPoint(bool forward) {
+        endStroke();
+        if (tailOnly) return false;
+        if (forward) {
+            const auto next = points.upper_bound(cursor);
+            if (next == points.end()) return false;
+            cursor = next->first;
+        } else {
+            const auto next = points.lower_bound(cursor);
+            if (next == points.begin()) return false;
+            cursor = std::prev(next)->first;
+        }
+        return true;
+    }
+
+    bool deletePoint() {
+        endStroke();
+        const auto point = points.find(cursor);
+        if (point == points.end()) return false;
+        beginEdit();
+        active->previous.emplace(cursor, point->second);
+        points.erase(point);
+        endStroke();
+        return true;
+    }
+
+    void endStroke() {
+        if (!active) return;
+        active->endCursor = cursor;
+        active->endTail = tailCents;
+        // A gesture that returns to its original shape preserves the redo stack.
+        for (auto it = active->previous.begin(); it != active->previous.end();) {
+            if (it->second == pointAt(it->first)) it = active->previous.erase(it);
+            else ++it;
+        }
+        if (!active->previous.empty() || (tailOnly && (cursor != active->startCursor || tailCents != active->startTail))) {
+            history.erase(history.begin() + applied, history.end());
+            history.push_back(std::move(*active));
+            applied = history.size();
+        }
+        active.reset();
+    }
+
+    bool canUndo() const { return applied > 0 || active.has_value(); }
+    bool canRedo() const { return applied < history.size() && !active; }
+
+    bool stepHistory(bool undo) {
+        endStroke();
+        if (undo ? !canUndo() : !canRedo()) return false;
+        auto& edit = undo ? history[--applied] : history[applied++];
+        for (auto& [frame, previous] : edit.previous) {
+            const auto current = pointAt(frame);
+            if (previous) points[frame] = *previous;
+            else points.erase(frame);
+            previous = current;
+        }
+        cursor = undo ? edit.startCursor : edit.endCursor;
+        tailCents = undo ? edit.startTail : edit.endTail;
+        return true;
     }
 
     int firstFrame, lastFrame;
     bool tailOnly;
     int cursor;
 private:
+    struct Edit {
+        int startCursor, startTail, endCursor, endTail;
+        std::map<int, std::optional<float>> previous;
+    };
+
+    std::optional<Edit> active;
+    std::vector<Edit> history;
+    std::size_t applied = 0;
+
+    void beginEdit() {
+        if (!active) active = Edit{cursor, tailCents, cursor, tailCents, {}};
+    }
+    void moveCursor(int frames) { cursor = std::clamp(cursor + frames, firstFrame, lastFrame); }
+    std::optional<float> pointAt(int frame) const {
+        const auto it = points.find(frame);
+        if (it == points.end()) return std::nullopt;
+        return it->second;
+    }
+    float cursorCents() const {
+        if (const auto stored = pointAt(cursor)) return *stored;
+        return cents(reference(pitchAt(cursor)));
+    }
+    void writePoint(int frame, float value) {
+        const auto before = pointAt(frame);
+        if (before == value) return;
+        active->previous.try_emplace(frame, before);
+        points[frame] = value;
+    }
+
     float original(int frame) const { return baseline[frame - firstFrame]; }
     float reference(float pitch) const { return pitch > 0.0f ? pitch : fallbackPitch; }
     static float cents(float pitch) { return 1200.0f * std::log2(pitch / 440.0f); }

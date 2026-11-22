@@ -23,6 +23,7 @@ struct NotePitchPreview {
 struct AuditionPitchContour {
     int firstFrame = 0;
     std::vector<float> hz;
+    bool compareOriginal = false;
 };
 
 /// Render one output-side note pitch audition snippet (no cache writes, no disk).

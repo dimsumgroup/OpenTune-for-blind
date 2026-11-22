@@ -37,6 +37,18 @@ static bool checkDraftAudition()
             if (preview.mono[i - 1] <= 0 && preview.mono[i] > 0) ++count;
         return count;
     };
+    contour.compareOriginal = true;
+    const auto pair = render(0.5, 5.5, nullptr);
+    constexpr int length = 5 * deviceRate, gap = deviceRate / 4;
+    if (pair.mono.size() != 2 * length + gap || pair.sampleRate != deviceRate) return false;
+    if (!std::all_of(pair.mono.begin() + length, pair.mono.begin() + length + gap,
+                     [](float sample) { return sample == 0.0f; })) return false;
+    if (!std::equal(preview.mono.begin(), preview.mono.end(), pair.mono.begin() + length + gap)) return false;
+    int dryCrossings = 0;
+    for (int i = 2 * deviceRate + 1; i <= 2 * deviceRate + deviceRate / 2; ++i)
+        if (pair.mono[i - 1] <= 0 && pair.mono[i] > 0) ++dryCrossings;
+    if (std::abs(dryCrossings - 110) > 3) return false;
+    contour.compareOriginal = false;
     const std::atomic<bool> cancelled{true};
     return std::abs(crossings(0) - 110) <= 3 && std::abs(crossings(2) - 220) <= 3
         && std::abs(crossings(4) - 110) <= 3 && render(0.5, 0.625, nullptr).mono.size() == deviceRate / 8
@@ -49,7 +61,7 @@ int main()
         std::fputs("Whole draft pitch or duration failed.\n", stderr);
         return 11;
     }
-    std::puts("Whole draft passed: source offset, pitch rise and fall, device rate, short/long notes and cancellation.");
+    std::puts("Whole draft passed: source offset, pitch rise and fall, device rate, short/long notes, original/draft comparison and cancellation.");
     constexpr int rate = 48000;
     constexpr float backing = 0.125f;
     const OpenTune::ContentKey vocal{OpenTune::DomainKind::StandaloneClip, 1, 0};

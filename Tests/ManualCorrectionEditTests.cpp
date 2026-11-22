@@ -212,6 +212,41 @@ bool checkNoteCurveAndTail()
     return near(single.pitchAt(5), 220);
 }
 
+bool checkDraftHistory()
+{
+    NoteCurveDraft draft(10, std::vector<float>(11, 220.0f), 220.0f, false);
+    if (draft.stepHistory(true) || draft.deletePoint() || draft.jumpToPoint(true)) return false;
+    draft.draw(3, 100);
+    draft.draw(4, 100);
+    draft.draw(3, -100);
+    draft.endStroke();
+    const auto pitch = [&](int frame) { return draft.pitchAt(frame); };
+    const float firstPeak = pitch(17);
+    if (!draft.stepHistory(true) || draft.cursor != 10 || !near(pitch(17), 220) || draft.stepHistory(true)) return false;
+    if (!draft.stepHistory(false) || draft.cursor != 20 || !near(pitch(17), firstPeak)) return false;
+
+    // Draw back across two existing points; they must both come back on undo.
+    draft.draw(-10, -100);
+    if (!draft.stepHistory(true) || !near(pitch(17), firstPeak)) return false;
+    if (!draft.jumpToPoint(false) || draft.cursor != 17 || !draft.jumpToPoint(false) || draft.cursor != 13) return false;
+    if (!draft.jumpToPoint(true) || draft.cursor != 17 || !draft.canRedo()) return false;
+    if (!draft.deletePoint() || draft.canRedo() || draft.deletePoint() || near(pitch(17), firstPeak)) return false;
+    if (!draft.stepHistory(true) || !near(pitch(17), firstPeak) || draft.cursor != 17) return false;
+    if (!draft.stepHistory(false) || near(pitch(17), firstPeak) || !draft.jumpToPoint(true) || draft.cursor != 20) return false;
+    draft.adjust(0);
+    if (!draft.stepHistory(true) || !near(pitch(17), firstPeak)) return false;
+
+    NoteCurveDraft tail(10, std::vector<float>(11, 220.0f), 220.0f, true);
+    const int initialStart = tail.cursor;
+    tail.draw(-2, 100);
+    tail.draw(-2, 100);
+    if (!tail.stepHistory(true) || tail.cursor != initialStart || tail.value() != 0) return false;
+    if (!tail.stepHistory(false) || tail.cursor != initialStart - 4 || tail.value() != 200) return false;
+    tail.move(2);
+    if (!tail.stepHistory(true) || tail.cursor != initialStart - 4 || tail.value() != 200) return false;
+    return !tail.jumpToPoint(false) && !tail.deletePoint();
+}
+
 bool checkEmptyPlans()
 {
     const auto emptySource = planManualCorrectionOps(
@@ -264,6 +299,7 @@ int main()
         return 1;
     }
     if (!checkNoteCurveAndTail()) { std::cerr << "Note curve or tail failed\n"; return 1; }
+    if (!checkDraftHistory()) { std::cerr << "Draft undo, redo or navigation failed\n"; return 1; }
     if (!checkEmptyPlans()) {
         std::cerr << "Manual correction empty-plan check failed\n";
         return 1;

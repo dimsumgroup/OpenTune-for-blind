@@ -4915,6 +4915,10 @@ void PianoRollComponent::mouseDoubleClick(const juce::MouseEvent& e) {
 
 void PianoRollComponent::mouseDown(const juce::MouseEvent& e) {
 #if JucePlugin_Build_Standalone
+    if (currentDraft()) {
+        moveCurvePointer();
+        pitchPreview_->curve->endStroke();
+    }
     trackpadDragCaptured_ = pitchPreview_ && pitchPreview_->trackpad;
     if (trackpadDragCaptured_)
         return;
@@ -4938,9 +4942,13 @@ void PianoRollComponent::mouseDrag(const juce::MouseEvent& e) {
 
 void PianoRollComponent::mouseUp(const juce::MouseEvent& e) {
 #if JucePlugin_Build_Standalone
-    if (std::exchange(trackpadDragCaptured_, false)) {
-        if (pitchPreview_ && pitchPreview_->trackpad && !pitchPreview_->curve)
+    if (trackpadDragCaptured_) {
+        if (pitchPreview_ && pitchPreview_->curve) {
+            moveCurvePointer();
+            pitchPreview_->curve->endStroke();
+        } else if (pitchPreview_ && pitchPreview_->trackpad)
             finishPitchPreview(true);
+        trackpadDragCaptured_ = false;
         return;
     }
 #endif
@@ -6134,6 +6142,12 @@ std::optional<double> PianoRollComponent::prepareKeyboardPlayback()
 
 void PianoRollComponent::compareSelectedNote()
 {
+    if (currentDraft()) {
+        moveCurvePointer();
+        pitchPreview_->curve->endStroke();
+        listenToCurveDraft(false, true);
+        return;
+    }
     if (!processor_ || !toolHandler_ || !noteAudition_ || !prepareNotesForNavigation(true))
         return;
     // Comparing is read-only. Discard an open trackpad trial unless the user applied it.
@@ -6240,7 +6254,38 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
     if (pitchPreview_ && pitchPreview_->curve) {
         moveCurvePointer();
         auto& draft = *pitchPreview_->curve;
+        draft.endStroke();
+        if (key == KeyboardTuningCommands::shortcut(KeyboardTuningCommands::compareNote)) {
+            listenToCurveDraft(false, true);
+            return true;
+        }
+        if (matchesShortcut(KeyShortcutConfig::ShortcutId::Undo, key)) return handleDraftHistory(true);
+        if (matchesShortcut(KeyShortcutConfig::ShortcutId::Redo, key)) return handleDraftHistory(false);
         const auto mods = key.getModifiers().withoutMouseButtons();
+        if (mods == juce::ModifierKeys{}) {
+            if (code == juce::KeyPress::F1Key) {
+                announceForAccessibility(curveDraftHelp());
+                return true;
+            }
+            if (code == '[' || code == ']') {
+                if (draft.jumpToPoint(code == ']')) {
+                    listenAtCurveCursor(true);
+                    describeCurveCursor();
+                } else {
+                    announceForAccessibility(code == ']' ? LOC_RAW("No next drawn point") : LOC_RAW("No previous drawn point"));
+                }
+                return true;
+            }
+            if (code == juce::KeyPress::backspaceKey || code == juce::KeyPress::deleteKey) {
+                if (draft.deletePoint()) {
+                    listenAtCurveCursor(true);
+                    describeCurveCursor(false, LOC_RAW("Point deleted"));
+                } else {
+                    announceForAccessibility(LOC_RAW("No drawn point here"));
+                }
+                return true;
+            }
+        }
         if (mods == juce::ModifierKeys{} || mods == juce::ModifierKeys::shiftModifier) {
             const int step = mods.isShiftDown() ? 10 : 1;
             if (code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey) {
@@ -6253,10 +6298,10 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
                 listenAtCurveCursor(false);
                 return true;
             }
-            if (code == 'P' && mods == juce::ModifierKeys{}) {
+            if (code == 'P' || code == 'H') {
                 if (listeningToggleKey_ != code) {
                     listeningToggleKey_ = code;
-                    listenToCurveDraft();
+                    listenToCurveDraft(code == 'H', mods.isShiftDown());
                 }
                 return true;
             }
@@ -6427,12 +6472,25 @@ void PianoRollComponent::moveCurvePointer()
     preview.pointerRemainderX %= 4;
     preview.pointerRemainderY %= 2;
     if (frames == 0 && cents == 0) return;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (!trackpadDragCaptured_ && !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
+        && now - preview.lastStrokeMoveMs >= 400.0)
+        draft.endStroke();
+    preview.lastStrokeMoveMs = now;
     const int previous = draft.cursor;
     draft.draw(frames, cents);
     listenAtCurveCursor(previous != draft.cursor);
 }
 
-void PianoRollComponent::describeCurveCursor(bool includeHelp)
+juce::String PianoRollComponent::curveDraftHelp() const
+{
+    auto message = LOC_RAW("P plays the draft. H includes the previous and next notes. Add Shift to hear the original first.");
+    if (const auto* draft = currentDraft(); draft && !draft->tailOnly)
+        message << " " << LOC_RAW("Use the left and right brackets to visit drawn points. Delete removes the point at the cursor.");
+    return message + " " + LOC_RAW("Undo and redo apply to this draft. I reads the time and cents.");
+}
+
+void PianoRollComponent::describeCurveCursor(bool includeHelp, const juce::String& action)
 {
     const auto& draft = *pitchPreview_->curve;
     const auto snap = readEditedSnapshot();
@@ -6442,13 +6500,27 @@ void PianoRollComponent::describeCurveCursor(bool includeHelp)
     const auto pattern = draft.tailOnly ? LOC_RAW("Tail starts at {0}, end offset {1} cents")
                                         : LOC_RAW("Curve point at {0}, offset {1} cents");
     auto message = Loc::format(pattern, TimelineNavigation::formatTime(time), juce::String(draft.value()));
+    if (action.isNotEmpty()) message = action + ". " + message;
     if (includeHelp)
         message << ". " << LOC_RAW("Left and right move in time. Up and down adjust pitch. I reads the point. Return applies. Escape cancels.")
-                << " " << LOC_RAW("Press P to hear the whole draft.");
+                << " " << LOC_RAW("Press P to hear the whole draft.") << " " << LOC_RAW("F1 reads draft shortcuts.");
     announceForAccessibility(message);
 }
 
-void PianoRollComponent::listenToCurveDraft()
+bool PianoRollComponent::handleDraftHistory(bool undo)
+{
+    if (!currentDraft()) return false;
+    moveCurvePointer();
+    if (pitchPreview_->curve->stepHistory(undo)) {
+        listenAtCurveCursor(true);
+        describeCurveCursor(false, undo ? LOC_RAW("Draft edit undone") : LOC_RAW("Draft edit redone"));
+    } else {
+        announceForAccessibility(undo ? LOC_RAW("No draft edit to undo") : LOC_RAW("No draft edit to redo"));
+    }
+    return true;
+}
+
+void PianoRollComponent::listenToCurveDraft(bool withNeighbours, bool compareOriginal)
 {
     const auto snap = readEditedSnapshot();
     const auto& held = *pitchPreview_;
@@ -6462,14 +6534,28 @@ void PianoRollComponent::listenToCurveDraft()
         return;
     }
     const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
-    const auto range = map.audibleNoteRange(snap->notes[held.index]);
+    const auto range = map.noteAuditionRange(snap->notes, held.index, withNeighbours);
+    if (range.isEmpty()) {
+        announceForAccessibility(LOC_RAW("No playable note"));
+        return;
+    }
+    const double start = map.timelineToSource(range.getStart());
+    const double end = map.timelineToSource(range.getEnd());
+    const auto& curve = *snap->pitchCurve;
+    const F0Timeline grid(curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size()));
     AuditionPitchContour contour;
-    contour.firstFrame = draft.firstFrame;
-    contour.hz.reserve(static_cast<size_t>(draft.lastFrame - draft.firstFrame + 1));
+    contour.compareOriginal = compareOriginal;
+    contour.firstFrame = std::min(draft.firstFrame, grid.frameAtOrBefore(start));
+    const int limit = std::min(static_cast<int>(curve.size()), grid.exclusiveFrameAt(end) + 1);
+    contour.hz.resize(static_cast<size_t>(std::max(limit, draft.lastFrame + 1) - contour.firstFrame));
+    snap->forEachEffectiveF0Span(contour.firstFrame, contour.firstFrame + static_cast<int>(contour.hz.size()),
+        [&](int frame, const float* values, int count, float gain) {
+            std::transform(values, values + count, contour.hz.begin() + (frame - contour.firstFrame),
+                           [gain](float hz) { return hz * gain; });
+        });
     for (int frame = draft.firstFrame; frame <= draft.lastFrame; ++frame)
-        contour.hz.push_back(draft.pitchAt(frame));
-    if (!processor_->auditionDraftCurve(editedContentKey_, snap, map.timelineToSource(range.getStart()),
-                                        map.timelineToSource(range.getEnd()), std::move(contour))) {
+        contour.hz[static_cast<size_t>(frame - contour.firstFrame)] = draft.pitchAt(frame);
+    if (!processor_->auditionDraftCurve(editedContentKey_, snap, start, end, std::move(contour))) {
         announceForAccessibility(LOC_RAW("No playable note"));
         return;
     }
@@ -7099,7 +7185,7 @@ std::unique_ptr<juce::AccessibilityHandler> PianoRollComponent::createAccessibil
         juce::String getHelp() const override
         {
             if (owner_.pitchPreview_ && owner_.pitchPreview_->curve)
-                return LOC_RAW("Press P to hear the whole draft.");
+                return owner_.curveDraftHelp();
             return juce::AccessibilityHandler::getHelp();
         }
 #endif
