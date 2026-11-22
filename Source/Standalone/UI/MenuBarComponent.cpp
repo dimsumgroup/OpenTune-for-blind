@@ -116,6 +116,8 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                     noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::trackpadPitch);
                     noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::drawCurve);
                     noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::editTail);
+                    noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::returnToDraft);
+                    noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::draftMix);
                     for (size_t i = 0; i < KeyboardTuningCommands::noteAdjustments.size(); ++i) {
                         const auto& edit = KeyboardTuningCommands::noteAdjustments[i];
                         const juce::KeyPress key(edit.key, edit.shift ? juce::ModifierKeys::shiftModifier : 0, 0);

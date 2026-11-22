@@ -496,9 +496,12 @@ public:
     void compareSelectedNote();
     void startTrackpadPitch();
     void startNoteCurve(bool tail);
+    void suspendPitchPreview();
+    void resumeDraft();
+    void toggleDraftMix();
     void moveCurvePointer();
     void listenAtCurveCursor(bool reposition);
-    void listenToCurveDraft(bool withNeighbours, bool compareOriginal);
+    void listenToCurveDraft(bool withNeighbours, bool compareOriginal, bool withMix = false);
     bool handleDraftHistory(bool undo);
     const NoteCurveDraft* currentDraft() const {
         return pitchPreview_ && pitchPreview_->curve ? &*pitchPreview_->curve : nullptr;
@@ -527,6 +530,21 @@ public:
         int pointerRemainderY = 0;
         double lastStrokeMoveMs = 0;
         bool auditioningDraft = false;
+        bool auditioningMix = false;
+        uint64_t trackIdentity = 0, placementId = 0, timeGridRevision = 0;
+        double clipIn = 0.0, clipDuration = 0.0;
+        AudioEditingScheme::Scheme editingScheme = AudioEditingScheme::Scheme::CorrectedF0Primary;
+        std::weak_ptr<const juce::AudioBuffer<float>> sourceAudio;
+
+        bool matchesDraftSource(ContentKey key, const EditableContentSnapshot& snapshot,
+                                double trim, double duration,
+                                AudioEditingScheme::Scheme scheme) const {
+            return curve && content == key && snapshot.pitchCurve && snapshot.audioBuffer
+                && sourceAudio.lock() == snapshot.audioBuffer && notesRevision == snapshot.notesRevision
+                && pitchRevision == snapshot.pitchRevision && timeGridRevision == snapshot.timeGridRevision
+                && juce::isPositiveAndBelow(index, static_cast<int>(snapshot.notes.size()))
+                && clipIn == trim && clipDuration == duration && editingScheme == scheme;
+        }
     };
     void seekToFocusedNote(const std::vector<Note>& notes, int index);
     std::optional<double> explicitSeekAnchor_;
@@ -534,6 +552,7 @@ public:
     bool awaitingSeekNotes_ = false;
     bool pendingSeekFeedback_ = false;
     std::optional<PitchPreview> pitchPreview_;
+    std::optional<PitchPreview> suspendedDraft_;
     std::optional<juce::Range<double>> phraseLoop_;
     bool quietTuning_ = false;
     int listeningToggleKey_ = 0;

@@ -53,10 +53,12 @@ inline constexpr std::array<NoteAdjustment, 6> noteAdjustments {{
 
 inline constexpr juce::CommandID exportAlignedTrack = firstNoteAdjustment + static_cast<int>(noteAdjustments.size());
 
-enum : juce::CommandID { drawCurve = exportAlignedTrack + 1, editTail, readClipRange, splitSelectedClip, exportTrack48 };
+enum : juce::CommandID { drawCurve = exportAlignedTrack + 1, editTail, readClipRange, splitSelectedClip, exportTrack48, returnToDraft, draftMix };
 inline const char* detailedEditName(juce::CommandID id)
 {
     switch (id) {
+        case returnToDraft: return "Return to vocal draft";
+        case draftMix: return "Play or stop draft with accompaniment";
         case exportTrack48: return "Export selected track at 48 kHz";
         case drawCurve: return "Draw note pitch curve";
         case editTail: return "Adjust note tail";
@@ -112,6 +114,7 @@ inline const char* trackMixName(juce::CommandID id)
 inline juce::KeyPress shortcut(juce::CommandID id)
 {
     const int cmd = juce::ModifierKeys::commandModifier;
+    if (id == returnToDraft) return {'D', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == exportTrack48) return {'E', cmd | juce::ModifierKeys::altModifier, 0};
     if (id == drawCurve) return {'C', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == editTail) return {'Y', cmd | juce::ModifierKeys::shiftModifier, 0};

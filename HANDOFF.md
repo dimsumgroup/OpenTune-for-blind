@@ -67,7 +67,11 @@ OpenDyne 的 Shift 加 K 減少這粒音的音高漂移，Shift 加 L 增加，�
 5. 比較原唱、草稿和前後音
 畫線或調尾音期間，按 P 可從頭到尾試聽這粒人聲的草稿。按 Shift 加 P 會先播同一段原唱，停四分之一秒，再播草稿。想聽這粒音與前後兩粒音怎樣接起來，按 H。程式會連同片段內上一粒和下一粒可聽的人聲一起播。在第一粒或最後一粒音，只會加入有的那一邊。Shift 加 H 會先播這段原唱，再播帶草稿的同一段。這些試聽保留游標位置，可以聽完即改。按 F1 可聽快捷鍵提示；若 Mac 將 F1 設為亮度鍵，可按 Fn 加 F1。
 
-按 Return 把草稿套用到工程。套用後，Command 加 Z 可撤銷整次修音。按空白鍵可從目前的人聲位置跟伴奏合聽。要放棄草稿，按 Escape。離開 Notes 焦點也會取消未套用的草稿。
+在畫線或尾音模式按空白鍵，可從草稿游標開始，聽人聲跟伴奏合奏。每次最多四秒，到人聲片段結尾便停。播到一半再按空白鍵會停播。聽完後，方向鍵仍然調整剛才的位置。試聽沿用各軌的音量、靜音和獨奏設定。想只聽人聲草稿可按 P。
+
+離開 Notes 去查看選單、其他軌道或切到別的應用程式時，草稿會暫停試聽。回到 OpenTune 後按 Command 加 Shift 加 D，可返回原來的片段、音符和編輯時間。VoiceOver 會報出時間和調整音分，草稿內的撤銷及重做也會保留。在 File 的 Adjust selected note 子選單也可找到 Return to vocal draft。
+
+每次可保留一份草稿，限於目前開着的工程。按 Return 把草稿套用到工程，再儲存即可留待下次開啟。按 Escape 放棄草稿。套用後，Command 加 Z 可撤銷整次修音。若原來的片段被刪除、重新分析、裁剪或切換了 Tune／Dyne 模式，返回時會提示重新開始。
 
 6. 只調尾音
 選一粒音，按 Command 加 Shift 加 Y。預設從這粒音可聽部分約四分之三處開始。左右鍵調尾段起點，上下鍵或 K、L 調尾端升降的音分。這個調整從起點逐漸加到尾端，可保留原本的滑音和顫音。尾音模式可撤銷或重做起點與音分的修改。按 I 讀出起點和尾端音分，Return 套用，Escape 取消。
@@ -94,6 +98,10 @@ Curve and tail editing reuse the manual pitch-correction transaction and its und
 The P key inside a curve or tail draft queues a temporary phase-vocoder audition of the audible note on its source time grid. It reads the drawn absolute F0 values and uses the local loop again on the next edit. No pitch transaction is submitted. HeldVocalPreviewTests measures three sections of the draft from stereo PCM at a different output rate, checks long and short notes and cancellation. A cloud worker check exercised replacement and stop during a one-shot audition.
 
 Draft-local edits are stored as changed points per stroke. Undo restores the points removed by a reverse stroke and returns the editing cursor. Point visits and single-note or contextual auditions do not commit an edit. ManualCorrectionEditTests covers grouped strokes, deletion, redo invalidation, and tail history. AccessibleNoteControlTests checks the audible bounds of neighbouring notes, including a trimmed placement. HeldVocalPreviewTests measures the original pitch, the quarter-second silence and the draft samples in the comparison. Real macOS VoiceOver input and physical trackpad grouping still need a device check.
+
+The standalone editor keeps one suspended curve or tail draft in memory, including its local history. Resume via Command + Shift + D reselects the placement and note and verifies the audio identity, revisions and trim before restoring the cursor. Space in an active draft auditions up to four seconds from that cursor through the arrangement mix. The audition worker substitutes the uncommitted vocal, applies placement fades and track mix, and time-stretches the draft when needed. The project transport stays separate from the audition position.
+
+Linux checks exercised stale draft identity and revisions, restored stroke history, stereo backing at a nonzero cursor, solo, isolation of the draft from the committed vocal, and pitch-preserving timing on a warped vocal. A worker check covered device-rate conversion, stop before and during playback, and replay after completion. Native macOS VoiceOver focus after app or track switches remains to be verified.
 
 ## Next task
 

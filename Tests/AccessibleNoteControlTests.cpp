@@ -2,6 +2,7 @@
 #include "Standalone/UI/PianoRoll/PianoRollToolHandler.h"
 #include "ContentEditCommandsStub.h"
 #include "Standalone/KeyboardTuningCommands.h"
+#include "Standalone/UI/PianoRollComponent.h"
 #include <cmath>
 #include <cstdio>
 
@@ -65,6 +66,36 @@ int main()
         notes[1].endTime = 2.4;
         check(map.nearestPlayableNote(notes, 22.1, 0) == 0, "overlap retains already selected note");
         check(map.nearestPlayableNote({}, 22.1, -1) == -1, "empty content clears the note target");
+    }
+    {
+        EditableContentSnapshot source = *snapshot;
+        source.notes.resize(2);
+        source.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 100);
+        const ContentKey key{DomainKind::StandaloneClip, 7, 0};
+        PianoRollComponent::PitchPreview saved{};
+        saved.index = 1;
+        saved.content = key;
+        saved.clipIn = 0.25;
+        saved.clipDuration = 2.0;
+        saved.sourceAudio = source.audioBuffer;
+        saved.curve.emplace(10, std::vector<float>(11, 220.0f), 220.0f, false);
+        saved.curve->draw(4, 100);
+        saved.curve->endStroke();
+        check(saved.matchesDraftSource(key, source, 0.25, 2.0, AudioEditingScheme::Scheme::CorrectedF0Primary),
+              "draft can resume on the original recording");
+        check(saved.curve->cursor == 14 && saved.curve->stepHistory(true) && saved.curve->cursor == 10,
+              "retained draft keeps cursor and stroke history");
+        check(!saved.matchesDraftSource(key, source, 0.5, 2.0, AudioEditingScheme::Scheme::CorrectedF0Primary),
+              "trim changes invalidate a parked draft");
+        check(!saved.matchesDraftSource(key, source, 0.25, 2.0, AudioEditingScheme::Scheme::NotesPrimary),
+              "editing scheme changes invalidate a parked draft");
+        ++source.notesRevision;
+        check(!saved.matchesDraftSource(key, source, 0.25, 2.0, AudioEditingScheme::Scheme::CorrectedF0Primary),
+              "reanalysed note indices cannot restore stale points");
+        --source.notesRevision;
+        source.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 100);
+        check(!saved.matchesDraftSource(key, source, 0.25, 2.0, AudioEditingScheme::Scheme::CorrectedF0Primary),
+              "reused project IDs cannot restore to a different recording");
     }
     PianoRollToolHandler::Context c{};
     c.getState = [&]() -> auto& { return state; };

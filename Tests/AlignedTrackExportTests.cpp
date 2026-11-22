@@ -20,11 +20,12 @@ float tone(int sample, double frequency)
     return static_cast<float>(0.25 * std::cos(juce::MathConstants<double>::twoPi * sample * frequency / rate));
 }
 
-PlaybackReadSource prepareSource(ContentKey key, const char* name, int frames, double frequency)
+PlaybackReadSource prepareSource(ContentKey key, const char* name, int frames, double frequency, int channels = 1)
 {
-    juce::AudioBuffer<float> audio(1, frames);
+    juce::AudioBuffer<float> audio(channels, frames);
     for (int s = 0; s < frames; ++s)
-        audio.setSample(0, s, tone(s, frequency));
+        for (int ch = 0; ch < channels; ++ch)
+            audio.setSample(ch, s, tone(s, frequency) * (ch == 0 ? 1.0f : 0.5f));
     OpenTuneAudioProcessor::PreparedImport imported;
     if (!OpenTuneAudioProcessor::prepareImport(std::move(audio), rate, name, {}, imported))
         return {};
@@ -49,10 +50,13 @@ int main()
     if (shortcut(exportAlignedTrack) != juce::KeyPress('E', juce::ModifierKeys::commandModifier
                                                            | juce::ModifierKeys::shiftModifier, 0))
         return 1;
+    if (shortcut(returnToDraft) != juce::KeyPress('D', juce::ModifierKeys::commandModifier
+                                                      | juce::ModifierKeys::shiftModifier, 0))
+        return 1;
 
     const ContentKey vocalKey{DomainKind::StandaloneClip, 1, 0}, pianoKey{DomainKind::StandaloneClip, 2, 0};
     auto vocal = prepareSource(vocalKey, "Vocal.wav", rate, 220);
-    auto piano = prepareSource(pianoKey, "Piano.wav", 3 * rate, 660);
+    auto piano = prepareSource(pianoKey, "Piano.wav", 3 * rate, 660, 2);
     if (!vocal.hasAudio() || !piano.hasAudio())
         return 2;
 
@@ -87,6 +91,53 @@ int main()
         out = key == vocalKey ? vocal : piano;
         return true;
     };
+
+    // Start inside the trimmed vocal. Substitute the draft exactly once and retain the stereo backing.
+    const juce::Range<double> listen{2.125, 2.375};
+    const auto checkMix = [&](bool withMusic) {
+        AuditionPitchContour contour;
+        if (!media::prepareDraftMix(arrangement, lookup, voice.placementId, listen, 0.375, 0.625, contour))
+            return false;
+        NotePitchPreview preview{std::vector<float>(rate / 4, 0.2f), rate};
+        const std::atomic<bool> cancelled{false};
+        contour.mixArrangement(preview, cancelled);
+        if (preview.mono.size() != rate / 4 || preview.right.size() != preview.mono.size()) return false;
+        const int start = PlaybackSampleGeometry::projectToSample(listen.getStart() * rate);
+        for (int i = 500; i < rate / 4 - 500; ++i) {
+            const float music = withMusic ? 0.7f * tone(start + i, 660) : 0.0f;
+            if (std::abs(preview.mono[i] - (0.1f + music)) > 0.0001f
+                || std::abs(preview.right[i] - (0.1f + 0.5f * music)) > 0.0001f) return false;
+        }
+        return true;
+    };
+    if (!checkMix(true)) return 21;
+    arrangement.setTrackSolo(1, true);
+    if (!checkMix(false)) return 22;
+    arrangement.setTrackSolo(1, false);
+
+    // With a stretched vocal, the draft must keep pitch but finish on the project clock.
+    auto warped = std::make_shared<EditableContentSnapshot>(*vocal.contentSnapshot);
+    warped->timeGrid = TimeGridSnapshot::makeFromHandles({
+        {1, 0, 0, HandleKind::ClipStart}, {2, 0.5, 0.75, HandleKind::UserAdded},
+        {3, 1, 1, HandleKind::ClipEnd}});
+    const auto unwarped = vocal.contentSnapshot;
+    vocal.contentSnapshot = warped;
+    arrangement.setTrackSolo(1, true);
+    const juce::Range<double> stretchedWindow{2.0, 2.5};
+    AuditionPitchContour contour;
+    if (!media::prepareDraftMix(arrangement, lookup, voice.placementId, stretchedWindow, 0.25, 0.75, contour))
+        return 23;
+    NotePitchPreview stretched{std::vector<float>(rate / 2), rate};
+    for (int i = 0; i < rate / 2; ++i) stretched.mono[i] = tone(i, 440);
+    const std::atomic<bool> cancelled{false};
+    contour.mixArrangement(stretched, cancelled);
+    if (stretched.mono.size() != static_cast<size_t>(juce::roundToInt(0.5 * rate))) return 24;
+    int crossings = 0;
+    for (int i = 4001; i <= 12820; ++i)
+        if (stretched.mono[i-1] <= 0 && stretched.mono[i] > 0) ++crossings;
+    if (std::abs(crossings - 88) > 2) return 25;
+    vocal.contentSnapshot = unwarped;
+    arrangement.setTrackSolo(1, false);
 
     // A selection change while the save dialog is open must not change the stem.
     arrangement.setActiveTrack(0);

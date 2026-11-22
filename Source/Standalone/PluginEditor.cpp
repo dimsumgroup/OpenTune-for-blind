@@ -1214,6 +1214,8 @@ void OpenTuneAudioProcessorEditor::finishProjectSave()
 
 void OpenTuneAudioProcessorEditor::finishProjectOpen()
 {
+    pianoRoll_.finishPitchPreview(false);
+    pianoRoll_.suspendedDraft_.reset();
     syncRecentProjectsToMenu();
     updateTitleWithProjectPath();
     refreshAllUIFromProject();
@@ -3938,6 +3940,7 @@ void OpenTuneAudioProcessorEditor::applyTimeSignature(int numerator, int denomin
 
 void OpenTuneAudioProcessorEditor::playRequested()
 {
+    if (pianoRoll_.currentDraft()) { pianoRoll_.toggleDraftMix(); return; }
     if (!isWorkspaceView_ && !processorRef_.isPlaying() && appPreferences_.getAccessibilityModeEnabled())
         applyTransportPlay(pianoRoll_.prepareKeyboardPlayback());
     else
@@ -4491,7 +4494,7 @@ void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& 
 {
     using namespace KeyboardTuningCommands;
     ids.add(openNotes, importVocal, playPause, nextNote, previousNote, compareNote);
-    ids.add(exportTrack48);
+    ids.add(exportTrack48, returnToDraft, draftMix);
     ids.add(trackpadPitch, exportAlignedTrack, drawCurve, editTail, readClipRange, splitSelectedClip);
     for (size_t i = 0; i < noteAdjustments.size(); ++i)
         ids.add(firstNoteAdjustment + static_cast<int>(i));
@@ -4556,7 +4559,29 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
     if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive() && !dismissOnboarding())
         return false;
     const auto* adjustment = adjustmentForCommand(id);
-    if (id == exportTrack48)
+    if (id == returnToDraft || id == draftMix) {
+        if (!pianoRoll_.currentDraft()) {
+            const auto& saved = pianoRoll_.suspendedDraft_;
+            if (!saved) {
+                a11y::announce(*this, LOC_RAW("No vocal draft"));
+                return true;
+            }
+            const auto* arrangement = processorRef_.getStandaloneArrangement();
+            const int track = arrangement->findTrackIndexByIdentity(saved->trackIdentity);
+            if (!arrangement->hasActivePlacement(saved->trackIdentity, saved->placementId)) {
+                pianoRoll_.suspendedDraft_.reset();
+                a11y::announce(*this, LOC_RAW("The vocal clip has changed. Start a new draft."));
+                return true;
+            }
+            enableKeyboardTuning();
+            if (!openClipFromMenu({track, saved->placementId, saved->trackIdentity})) return true;
+            pianoRoll_.resumeDraft();
+        } else {
+            pianoRoll_.grabKeyboardFocus();
+            if (id == returnToDraft) pianoRoll_.describeCurveCursor();
+        }
+        if (id == draftMix) pianoRoll_.toggleDraftMix();
+    } else if (id == exportTrack48)
         exportAudioRequested(MenuBarComponent::ExportType::Track48);
     else if (id == exportAlignedTrack)
         exportAudioRequested(MenuBarComponent::ExportType::Track);

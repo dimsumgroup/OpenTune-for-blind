@@ -1,6 +1,7 @@
 #include "PianoRollComponent.h"
 #if JucePlugin_Build_Standalone
 #include "../KeyboardTuningCommands.h"
+#include "../StandaloneMediaOperations.h"
 #endif
 #include "PianoRollNoteEntry.h"
 #include "../../Content/EditableContentSnapshot.h"
@@ -1324,7 +1325,7 @@ void PianoRollComponent::applyAccessibilityMode()
 
     if (!enabled) {
 #if JucePlugin_Build_Standalone
-        finishPitchPreview(false);
+        suspendPitchPreview();
         phraseLoop_.reset();
         explicitSeekAnchor_.reset();
         awaitingSeekNotes_ = false;
@@ -3762,6 +3763,7 @@ bool PianoRollComponent::setEditedContentAndProjection(ContentKey contentKey,
 
 #if JucePlugin_Build_Standalone
     if (projectionChanged) {
+        suspendPitchPreview();
         explicitSeekAnchor_.reset();
         awaitingSeekNotes_ = false;
     }
@@ -3815,9 +3817,9 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
 
 #if JucePlugin_Build_Standalone
     if (contentChanged || activePlacementChanged) {
+        suspendPitchPreview();
         explicitSeekAnchor_.reset();
         awaitingSeekNotes_ = false;
-        finishPitchPreview(false);
         cancelPendingAudition();
         if (noteAudition_) noteAudition_->stop();
         phraseLoop_.reset();
@@ -4519,6 +4521,9 @@ void PianoRollComponent::applyAudioEditingScheme(AudioEditingScheme::Scheme sche
     if (audioEditingScheme_ == scheme)
         return;
 
+#if JucePlugin_Build_Standalone
+    suspendPitchPreview();
+#endif
     const bool wasOpenDyne = AudioEditingScheme::usesNotesPrimaryScheme(audioEditingScheme_);
     audioEditingScheme_ = scheme;
     const bool nowOpenDyne = AudioEditingScheme::usesNotesPrimaryScheme(audioEditingScheme_);
@@ -6051,7 +6056,7 @@ bool PianoRollComponent::handlePointerShortcut(const KeyShortcutConfig::KeyBindi
 #if JucePlugin_Build_Standalone
 void PianoRollComponent::focusLost(FocusChangeType cause)
 {
-    finishPitchPreview(false);
+    suspendPitchPreview();
     if (pendingComparisonRevision_)
         cancelPendingAudition();
     listeningToggleKey_ = 0;
@@ -6060,7 +6065,7 @@ void PianoRollComponent::focusLost(FocusChangeType cause)
 
 void PianoRollComponent::focusNoteAtPlayhead(double time, bool feedback)
 {
-    finishPitchPreview(false);
+    suspendPitchPreview();
     cancelPendingAudition();
     if (noteAudition_) noteAudition_->stop();
     explicitSeekAnchor_ = time;
@@ -6122,7 +6127,9 @@ void PianoRollComponent::seekToFocusedNote(const std::vector<Note>& notes, int i
 
 std::optional<double> PianoRollComponent::prepareKeyboardPlayback()
 {
-    if (pitchPreview_)
+    if (currentDraft())
+        suspendPitchPreview();
+    else if (pitchPreview_)
         finishPitchPreview(true);
     else if (noteAudition_ != nullptr)
         noteAudition_->stop();
@@ -6174,6 +6181,54 @@ void PianoRollComponent::compareSelectedNote()
     }
 }
 
+void PianoRollComponent::suspendPitchPreview()
+{
+    if (!currentDraft()) {
+        finishPitchPreview(false);
+        return;
+    }
+    pitchPreview_->curve->endStroke();
+    noteAudition_->stop();
+    if (pitchPreview_->auditioningDraft) stopNotePitchAudition();
+    pitchPreview_->auditioningDraft = pitchPreview_->auditioningMix = false;
+    trackpadDragCaptured_ = false;
+    suspendedDraft_ = std::exchange(pitchPreview_, std::nullopt);
+}
+
+void PianoRollComponent::resumeDraft()
+{
+    if (currentDraft()) { describeCurveCursor(); return; }
+    if (!suspendedDraft_) return;
+    const auto& held = *suspendedDraft_;
+    const auto snap = readEditedSnapshot();
+    const auto* arrangement = processor_->getStandaloneArrangement();
+    StandaloneArrangement::Placement placement;
+    const int track = arrangement->getActiveTrackId();
+    if (!snap || !arrangement->getPlacementById(track, held.placementId, placement)
+        || placement.contentKey != editedContentKey_
+        || !held.matchesDraftSource(editedContentKey_, *snap, placement.clipInSeconds,
+                                    placement.durationSeconds, audioEditingScheme_)) {
+        suspendedDraft_.reset();
+        announceForAccessibility(LOC_RAW("The vocal clip has changed. Start a new draft."));
+        return;
+    }
+    finishPitchPreview(false);
+    if (processor_->isPlaying()) processor_->pause();
+    cancelPendingAudition();
+    stopNotePitchAudition();
+    const juce::ScopedValueSetter<bool> following(followingPlayhead_, true);
+    toolHandler_->selectAccessibleNote(held.index);
+    pitchPreview_ = std::exchange(suspendedDraft_, std::nullopt);
+    auto& preview = *pitchPreview_;
+    preview.lastPointer = juce::Desktop::getMousePosition();
+    preview.pointerRemainderX = preview.pointerRemainderY = 0;
+    explicitSeekAnchor_.reset();
+    const auto& curve = *snap->pitchCurve;
+    processor_->setPosition(sourceTimeToTimelineTime(double(preview.curve->cursor) * curve.getHopSize() / curve.getSampleRate()));
+    listenAtCurveCursor(true);
+    describeCurveCursor(false, LOC_RAW("Draft resumed"));
+}
+
 void PianoRollComponent::finishPitchPreview(bool commit)
 {
     if (!pitchPreview_)
@@ -6194,6 +6249,16 @@ void PianoRollComponent::finishPitchPreview(bool commit)
         || snap->notesRevision != held.notesRevision || snap->pitchRevision != held.pitchRevision)
         return;
     if (held.curve) {
+        const auto* arrangement = processor_->getStandaloneArrangement();
+        StandaloneArrangement::Placement placement;
+        const int track = arrangement->getActiveTrackId();
+        if (held.placementId != arrangement->getSelectedPlacementId(track)
+            || !arrangement->getPlacementById(track, held.placementId, placement)
+            || !held.matchesDraftSource(placement.contentKey, *snap, placement.clipInSeconds,
+                                        placement.durationSeconds, audioEditingScheme_)) {
+            announceForAccessibility(LOC_RAW("The vocal clip has changed. Start a new draft."));
+            return;
+        }
         commitNoteCurve(*held.curve);
         return;
     }
@@ -6218,7 +6283,7 @@ void PianoRollComponent::tickListeningControls()
     if (!isShowing() || !hasKeyboardFocus(true) || lastKnownNotesRevision_ != pitchPreview_->notesRevision
         || lastKnownPitchRevision_ != pitchPreview_->pitchRevision || selected.size() != 1
         || selected.front() != pitchPreview_->index) {
-        finishPitchPreview(false);
+        suspendPitchPreview();
         return;
     }
     if (pitchPreview_->curve) {
@@ -6255,6 +6320,17 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
         moveCurvePointer();
         auto& draft = *pitchPreview_->curve;
         draft.endStroke();
+        if (key == KeyboardTuningCommands::shortcut(KeyboardTuningCommands::returnToDraft)) {
+            describeCurveCursor();
+            return true;
+        }
+        if (matchesShortcut(KeyShortcutConfig::ShortcutId::PlayPause, key)) {
+            if (listeningToggleKey_ != code) {
+                listeningToggleKey_ = code;
+                toggleDraftMix();
+            }
+            return true;
+        }
         if (key == KeyboardTuningCommands::shortcut(KeyboardTuningCommands::compareNote)) {
             listenToCurveDraft(false, true);
             return true;
@@ -6309,9 +6385,8 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
             if (code == 'I') { describeCurveCursor(); return true; }
             if (code == juce::KeyPress::returnKey) { finishPitchPreview(true); return true; }
             if (code == juce::KeyPress::escapeKey) { finishPitchPreview(false); return true; }
-            if (matchesShortcut(KeyShortcutConfig::ShortcutId::PlayPause, key)) return false;
         }
-        finishPitchPreview(false);
+        suspendPitchPreview();
     }
     if (pitchPreview_) {
         if (pitchPreview_->trackpad) {
@@ -6425,6 +6500,10 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
 
 void PianoRollComponent::startNoteCurve(bool tail)
 {
+    if (currentDraft() || suspendedDraft_) {
+        announceForAccessibility(LOC_RAW("Return to your draft with Command Shift D. Return applies it. Escape discards it."));
+        return;
+    }
     finishPitchPreview(false);
     startPitchPreview(0);
     if (!pitchPreview_) return;
@@ -6453,6 +6532,22 @@ void PianoRollComponent::startNoteCurve(bool tail)
                        [gain](float hz) { return hz * gain; });
     });
     pitchPreview_->curve.emplace(first, std::move(baseline), note.pitch, tail);
+    const auto* arrangement = processor_->getStandaloneArrangement();
+    const int track = arrangement->getActiveTrackId();
+    StandaloneArrangement::Placement placement;
+    if (!arrangement->getPlacementById(track, arrangement->getSelectedPlacementId(track), placement)
+        || placement.contentKey != editedContentKey_) {
+        finishPitchPreview(false);
+        announceForAccessibility(LOC_RAW("No playable note"));
+        return;
+    }
+    pitchPreview_->trackIdentity = arrangement->getTrackIdentity(track);
+    pitchPreview_->placementId = placement.placementId;
+    pitchPreview_->clipIn = placement.clipInSeconds;
+    pitchPreview_->clipDuration = placement.durationSeconds;
+    pitchPreview_->editingScheme = audioEditingScheme_;
+    pitchPreview_->sourceAudio = snap->audioBuffer;
+    pitchPreview_->timeGridRevision = snap->timeGridRevision;
     pitchPreview_->lastPointer = juce::Desktop::getMousePosition();
     listenAtCurveCursor(true);
     describeCurveCursor(true);
@@ -6487,6 +6582,7 @@ juce::String PianoRollComponent::curveDraftHelp() const
     auto message = LOC_RAW("P plays the draft. H includes the previous and next notes. Add Shift to hear the original first.");
     if (const auto* draft = currentDraft(); draft && !draft->tailOnly)
         message << " " << LOC_RAW("Use the left and right brackets to visit drawn points. Delete removes the point at the cursor.");
+    message << " " << LOC_RAW("Space starts or stops the draft with accompaniment. Command Shift D returns to the draft.");
     return message + " " + LOC_RAW("Undo and redo apply to this draft. I reads the time and cents.");
 }
 
@@ -6520,7 +6616,18 @@ bool PianoRollComponent::handleDraftHistory(bool undo)
     return true;
 }
 
-void PianoRollComponent::listenToCurveDraft(bool withNeighbours, bool compareOriginal)
+void PianoRollComponent::toggleDraftMix()
+{
+    if (!currentDraft()) return;
+    if (pitchPreview_->auditioningMix && processor_->isDraftAuditionPendingOrPlaying()) {
+        stopNotePitchAudition();
+        pitchPreview_->auditioningMix = false;
+        return;
+    }
+    listenToCurveDraft(false, false, true);
+}
+
+void PianoRollComponent::listenToCurveDraft(bool withNeighbours, bool compareOriginal, bool withMix)
 {
     const auto snap = readEditedSnapshot();
     const auto& held = *pitchPreview_;
@@ -6534,7 +6641,13 @@ void PianoRollComponent::listenToCurveDraft(bool withNeighbours, bool compareOri
         return;
     }
     const PianoRollTimeMap map(projection, *snap->timeGrid, makeViewMapper());
-    const auto range = map.noteAuditionRange(snap->notes, held.index, withNeighbours);
+    auto range = map.noteAuditionRange(snap->notes, held.index, withNeighbours);
+    if (withMix && !range.isEmpty()) {
+        const auto& curve = *snap->pitchCurve;
+        const auto cursor = map.sourceToTimeline(double(draft.cursor) * curve.getHopSize() / curve.getSampleRate());
+        const double start = juce::jlimit(range.getStart(), range.getEnd(), cursor);
+        range = {start, std::min(start + 4.0, projection.timelineEndSeconds())};
+    }
     if (range.isEmpty()) {
         announceForAccessibility(LOC_RAW("No playable note"));
         return;
@@ -6555,16 +6668,29 @@ void PianoRollComponent::listenToCurveDraft(bool withNeighbours, bool compareOri
         });
     for (int frame = draft.firstFrame; frame <= draft.lastFrame; ++frame)
         contour.hz[static_cast<size_t>(frame - contour.firstFrame)] = draft.pitchAt(frame);
+    if (withMix) {
+        const auto* service = processor_->getContentRenderService();
+        auto lookup = [service](ContentKey key, PlaybackReadSource& source) {
+            return service && service->getPlaybackReadSource(key, source);
+        };
+        if (!StandaloneMediaOperations::prepareDraftMix(*processor_->getStandaloneArrangement(), lookup,
+                held.placementId, range, start, end, contour)) {
+            announceForAccessibility(LOC_RAW("Draft mix unavailable"));
+            return;
+        }
+    }
     if (!processor_->auditionDraftCurve(editedContentKey_, snap, start, end, std::move(contour))) {
         announceForAccessibility(LOC_RAW("No playable note"));
         return;
     }
     noteAudition_->stop();
     pitchPreview_->auditioningDraft = true;
+    pitchPreview_->auditioningMix = withMix;
 }
 
 void PianoRollComponent::listenAtCurveCursor(bool reposition)
 {
+    pitchPreview_->auditioningMix = false;
     if (std::exchange(pitchPreview_->auditioningDraft, false)) {
         stopNotePitchAudition();
         reposition = true;
@@ -6785,7 +6911,7 @@ void PianoRollComponent::visibilityChanged()
 {
 #if JucePlugin_Build_Standalone
     if (!isShowing()) {
-        finishPitchPreview(false);
+        suspendPitchPreview();
         cancelPendingAudition();
         if (noteAudition_) noteAudition_->stop();
         phraseLoop_.reset();
@@ -7327,7 +7453,7 @@ void PianoRollComponent::handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEv
     }
     if (event == Event::Selected || event == Event::RangeSelected) {
         if (pitchPreview_ && (event == Event::RangeSelected || pitchPreview_->index != index))
-            finishPitchPreview(false);
+            suspendPitchPreview();
         if (followingPlayhead_)
             return;
         seekToFocusedNote(notes, index);

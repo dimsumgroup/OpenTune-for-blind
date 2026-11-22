@@ -8,6 +8,7 @@
 #include "DSP/ResamplingManager.h"
 #include <limits>
 #include "Inference/RenderCache.h"
+#include "Inference/SoundTouchStretcher.h"
 #include "Render/ContentRenderService.h"
 #include "Render/PlaybackReadSource.h"
 #include "Utils/NoteGeneratorTypes.h"
@@ -262,21 +263,16 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
 
     const auto& geometry = placement.sampleGeometry;
     const std::int64_t outputOriginSample = PlaybackSampleGeometry::projectToSample(outputOriginSeconds * sampleRate);
-    const std::int64_t destinationStart = geometry.playbackBeginSample - outputOriginSample;
-    if (destinationStart >= outputLength)
-        return;
-
-    const std::int64_t placementLength = geometry.playbackEndSample - geometry.playbackBeginSample;
-    const std::int64_t remaining = outputLength - destinationStart;
-    const int samplesToRender = static_cast<int>(std::min(placementLength, remaining));
-    if (samplesToRender <= 0)
-        return;
-
+    const auto overlap = PlaybackSampleGeometry::intersect(PlaybackSampleGeometry::hostPlaybackSpan(geometry),
+        {outputOriginSample, outputOriginSample + outputLength});
+    if (overlap.empty()) return;
+    const auto destinationStart = overlap.begin - outputOriginSample;
+    const auto clipOffset = overlap.begin - geometry.playbackBeginSample;
+    const int samplesToRender = static_cast<int>(overlap.end - overlap.begin);
     juce::AudioBuffer<float> placementAudio(output.getNumChannels(), samplesToRender);
     placementAudio.clear();
-    const std::int64_t readStart = geometry.playbackBeginSample - geometry.offsetSamples;
-    const PlaybackReadRequest request(placement.source, readStart, sampleRate, samplesToRender,
-                                      placement.outputAnchorSeconds);
+    const PlaybackReadRequest request(placement.source, overlap.begin - geometry.offsetSamples, sampleRate,
+                                      samplesToRender, placement.outputAnchorSeconds + clipOffset / sampleRate);
     const int rendered = readExportPlaybackAudio(request, placementAudio, 0);
     if (rendered <= 0)
         return;
@@ -287,7 +283,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
         if (destination < 0 || destination >= outputLength)
             continue;
         const float gain = baseGain * placementFadeGain(
-            static_cast<double>(sample) / sampleRate, placement.durationSeconds,
+            static_cast<double>(clipOffset + sample) / sampleRate, placement.durationSeconds,
             placement.fadeInDuration, placement.fadeOutDuration);
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
             output.addSample(channel, static_cast<int>(destination), placementAudio.getSample(channel, sample) * gain);
@@ -452,7 +448,96 @@ bool readWavInfo(const juce::File& file, ExportWavInfo& info)
     return info.channelCount > 0 && info.sampleRateHz > 0.0 && info.frameCount >= 0;
 }
 
+bool stretchDraftWindow(std::vector<float>& samples, const TimeGridSnapshot& grid,
+                        double sourceStart, double sourceEnd, double outputDuration, double rate,
+                        int length, const std::atomic<bool>& cancelled)
+{
+    if (grid.isIdentity()) return true;
+    SoundTouchStretcher stretch(rate, 1);
+    SoundTouchStretcher::TempoSchedule schedule;
+    schedule.totalSourceSeconds = sourceEnd - sourceStart;
+    schedule.totalOutputSeconds = outputDuration;
+    schedule.anchors.push_back({0, 0});
+    const double origin = grid.tauForward(sourceStart);
+    for (const auto& h : grid.handles())
+        if (h.source_seconds > sourceStart && h.source_seconds < sourceEnd)
+            schedule.anchors.push_back({h.source_seconds - sourceStart, h.output_seconds - origin});
+    schedule.anchors.push_back({schedule.totalSourceSeconds, schedule.totalOutputSeconds});
+    stretch.beginRebuild(schedule);
+    for (size_t i = 0; i < samples.size();) {
+        if (cancelled.load()) return false;
+        const auto n = std::min<size_t>(512, samples.size() - i);
+        stretch.push(samples.data() + i, n, i + n == samples.size());
+        i += n;
+    }
+    samples.assign(static_cast<size_t>(length), 0.0f);
+    stretch.pull(samples.data(), samples.size());
+    return true;
+}
+
 } // namespace
+
+bool prepareDraftMix(const StandaloneArrangement& arrangement, const ExportSourceLookup& readSource,
+                     uint64_t placementId, juce::Range<double> timeline, double sourceStart, double sourceEnd,
+                     AuditionPitchContour& contour)
+{
+    if (timeline.isEmpty() || timeline.getLength() > 4.000001 || sourceEnd <= sourceStart) return false;
+    std::vector<ExportClip> backing;
+    std::optional<ExportClip> vocal;
+    const auto mix = arrangement.loadPlaybackSnapshot();
+    if (!mix) return false;
+    for (int track = 0; track < arrangement.getNumTracks(); ++track) {
+        auto clips = trackExportClips(arrangement, track);
+        const auto& state = mix->tracks[static_cast<size_t>(track)];
+        const bool audible = mix->anySoloed ? state.isSolo : !state.isMuted;
+        clips.erase(std::remove_if(clips.begin(), clips.end(), [&timeline](const ExportClip& clip) {
+            const auto& placement = clip.playback;
+            return placement.timelineStartSeconds >= timeline.getEnd()
+                || placement.timelineStartSeconds + placement.durationSeconds <= timeline.getStart();
+        }), clips.end());
+        buildExportClips(readSource, clips);
+        for (auto& clip : clips) {
+            if (clip.placementId == placementId) {
+                if (!audible) clip.trackVolume = 0.0f;
+                vocal = std::move(clip);
+            } else if (audible) {
+                backing.push_back(std::move(clip));
+            }
+        }
+    }
+    if (!vocal || !vocal->playback.hasPlayableView()) return false;
+    contour.mixArrangement = [vocal = std::move(*vocal), backing = std::move(backing), timeline, sourceStart, sourceEnd]
+        (NotePitchPreview& preview, const std::atomic<bool>& cancelled) {
+        const auto& p = vocal.playback;
+        const auto& snapshot = *p.source.contentSnapshot;
+        const double rate = preview.sampleRate;
+        const int length = std::max(1, juce::roundToInt(timeline.getLength() * rate));
+        if (!stretchDraftWindow(preview.mono, *snapshot.timeGrid, sourceStart, sourceEnd,
+                                timeline.getLength(), rate, length, cancelled)) return;
+        preview.mono.resize(static_cast<size_t>(length), 0.0f);
+        juce::AudioBuffer<float> music(2, length);
+        music.clear();
+        for (const auto& clip : backing) {
+            if (cancelled.load()) return;
+            renderExportPlacement(clip.playback, clip.trackVolume, timeline.getStart(), music, length);
+        }
+        preview.right.resize(preview.mono.size());
+        const double offset = timeline.getStart() - p.timelineStartSeconds;
+        for (int i = 0; i < length; ++i) {
+            if ((i & 4095) == 0 && cancelled.load()) return;
+            const double pos = offset + i / rate;
+            float gain = vocal.trackVolume * p.gain * placementFadeGain(pos, p.durationSeconds, p.fadeInDuration, p.fadeOutDuration);
+            if (!snapshot.volumeEnvelope.empty())
+                gain *= juce::Decibels::decibelsToGain(snapshot.volumeEnvelope.evalAt(snapshot.timeGrid->tauInverse(p.outputAnchorSeconds + pos)));
+            const float voice = preview.mono[i] * gain;
+            // The draft renderer applies 0.7 gain and a short edge fade to the vocal.
+            const float musicGain = 0.7f * static_cast<float>(std::min({1.0, i / (0.01 * rate), (length - 1 - i) / (0.01 * rate)}));
+            preview.mono[i] = voice + music.getSample(0, i) * musicGain;
+            preview.right[i] = voice + music.getSample(1, i) * musicGain;
+        }
+    };
+    return true;
+}
 
 ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget& target)
 {

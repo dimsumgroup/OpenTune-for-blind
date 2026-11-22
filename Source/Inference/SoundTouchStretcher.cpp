@@ -158,7 +158,10 @@ void SoundTouchStretcher::push(const float* input, size_t numSamples, bool isLas
         // Walk through segments; if a single push spans a boundary, sub-split.
         size_t consumed = 0;
         while (consumed < numSamples) {
-            const double tSrcSec = static_cast<double>(totalPushedSamples_ + consumed) / sampleRate_;
+            // totalPushedSamples_ already advances after each sub-push. Adding
+            // consumed again would skip ahead whenever one input block crosses
+            // a tempo boundary.
+            const double tSrcSec = static_cast<double>(totalPushedSamples_) / sampleRate_;
             const size_t segIdx = activeSchedule_.findSegmentIndex(tSrcSec);
             const double segEndSrcSec = activeSchedule_.anchors[segIdx + 1].sourceSeconds;
             const size_t framesUntilSegEnd =

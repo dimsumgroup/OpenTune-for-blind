@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <functional>
 #include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -17,6 +18,7 @@ namespace OpenTune {
 struct NotePitchPreview {
     std::vector<float> mono;
     double sampleRate = 0.0;
+    std::vector<float> right;  // Optional stereo accompaniment.
 };
 
 // A read-only snapshot of the draft on the source F0 grid, used for one audition.
@@ -24,6 +26,8 @@ struct AuditionPitchContour {
     int firstFrame = 0;
     std::vector<float> hz;
     bool compareOriginal = false;
+    // Runs on the audition worker at the canonical rate before device conversion.
+    std::function<void(NotePitchPreview&, const std::atomic<bool>&)> mixArrangement;
 };
 
 /// Render one output-side note pitch audition snippet (no cache writes, no disk).
@@ -73,6 +77,7 @@ public:
 
     /// Stop auditioning: drop pending work and fade all voices out.
     void stop();
+    bool pendingOrPlaying() const noexcept { return outstanding_.load(std::memory_order_acquire) != 0; }
 
     /// Audio thread: mix audition voices into all channels of @p output.
     void mixIntoBuffer(juce::AudioBuffer<float>& output,
@@ -105,6 +110,7 @@ private:
         double sampleRate = 0.0;
         ContentKey contentKey;
         const void* targetRegion = nullptr;
+        std::vector<float> right;
     };
 
     struct Slot {
@@ -141,6 +147,7 @@ private:
 
     std::atomic<bool> stopRequested_{false};
     std::atomic<uint64_t> controlGeneration_{0};
+    std::atomic<uint64_t> outstanding_{0};
     std::atomic<uint64_t> stopGeneration_{0};
     std::atomic<uint64_t> rejectedGeneration_{0};
     uint64_t workerRejectedGeneration_ = 0;

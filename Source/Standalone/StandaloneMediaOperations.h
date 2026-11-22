@@ -101,6 +101,9 @@ enum class ExportPlanStatus {
 /** Build and validate plans on the message thread. Current means the plan still matches
     the live target, mix, contents and the exact source/content inputs captured for playback. */
 using ExportSourceLookup = std::function<bool(ContentKey, PlaybackReadSource&)>;
+bool prepareDraftMix(const StandaloneArrangement& arrangement, const ExportSourceLookup& readSource,
+                     uint64_t placementId, juce::Range<double> timeline, double sourceStart, double sourceEnd,
+                     AuditionPitchContour& contour);
 ExportPlan buildExportPlan(const StandaloneArrangement& arrangement, const ExportTarget& target,
                            const ExportSourceLookup& readSource);
 ExportPlan buildExportPlan(OpenTuneAudioProcessor& processor, const ExportTarget& target);

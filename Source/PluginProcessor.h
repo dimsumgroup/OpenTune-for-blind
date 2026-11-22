@@ -1094,6 +1094,7 @@ public:
     /** 停止当前音符移调试听（UI 线程调用，任意时刻调用均安全）。 */
     void stopNotePitchAudition();
 #if JucePlugin_Build_Standalone
+    bool isDraftAuditionPendingOrPlaying() const noexcept { return notePitchAudition_.pendingOrPlaying(); }
     bool auditionDraftCurve(ContentKey key, const std::shared_ptr<const EditableContentSnapshot>& snapshot,
                             double startSeconds, double endSeconds, AuditionPitchContour contour);
 #endif

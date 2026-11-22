@@ -329,6 +329,7 @@ void NotePitchAudition::request(PlaybackReadSource source,
             controlGeneration_.load(std::memory_order_relaxed) + 1;
         stopRequested_.store(true, std::memory_order_release);
         controlGeneration_.store(generation, std::memory_order_release);
+        outstanding_.store(generation, std::memory_order_release);
         pending_.source = std::move(source);
         pending_.startSeconds = startSeconds;
         pending_.endSeconds = endSeconds;
@@ -349,6 +350,7 @@ void NotePitchAudition::stop()
 {
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
+        outstanding_.store(0, std::memory_order_release);
         stopRequested_.store(true, std::memory_order_release);
         const uint64_t generation =
             controlGeneration_.load(std::memory_order_relaxed) + 1;
@@ -440,6 +442,8 @@ void NotePitchAudition::discardPendingSlots() noexcept
 
 void NotePitchAudition::returnSlot(int slotIndex) noexcept
 {
+    auto finished = slots_[static_cast<size_t>(slotIndex)].generation;
+    outstanding_.compare_exchange_strong(finished, 0, std::memory_order_acq_rel);
     slots_[static_cast<size_t>(slotIndex)].state.store(
         static_cast<uint8_t>(SlotState::Returned), std::memory_order_release);
 }
@@ -558,16 +562,31 @@ void NotePitchAudition::run()
                 request.startSeconds,
                 request.endSeconds,
                 request.targetHz,
-                request.outputSampleRate,
+                request.contour.mixArrangement ? TimeCoordinate::kRenderSampleRate : request.outputSampleRate,
                 originalF0, numOriginalF0Frames, originalF0FrameRate,
                 &stopRequested_, request.contour.hz.empty() ? nullptr : &request.contour);
         }
 
+        if (request.contour.mixArrangement && !preview.mono.empty() && !stopRequested_.load()) {
+            request.contour.mixArrangement(preview, stopRequested_);
+            if (!preview.mono.empty() && preview.sampleRate != request.outputSampleRate) {
+                auto convert = [&](const std::vector<float>& samples) {
+                    return resampleMono(samples.data(), samples.size(), static_cast<int>(preview.sampleRate),
+                                        static_cast<int>(request.outputSampleRate), &stopRequested_);
+                };
+                preview.mono = convert(preview.mono);
+                preview.right = convert(preview.right);
+                preview.sampleRate = request.outputSampleRate;
+            }
+        }
         auto& slot = slots_[static_cast<size_t>(slotIndex)];
         const bool stale = request.generation
             != controlGeneration_.load(std::memory_order_acquire);
         if (stale || stopRequested_.load(std::memory_order_acquire)
-                || preview.mono.empty() || preview.sampleRate <= 0.0) {
+                || preview.mono.empty() || preview.sampleRate <= 0.0
+                || (!preview.right.empty() && preview.right.size() != preview.mono.size())) {
+            auto finished = request.generation;
+            outstanding_.compare_exchange_strong(finished, 0, std::memory_order_acq_rel);
             slot.snippet = Snippet{};
             slot.state.store(static_cast<uint8_t>(SlotState::Free), std::memory_order_release);
             request = Request{};
@@ -586,7 +605,7 @@ void NotePitchAudition::run()
         }
 
         slot.snippet = Snippet{std::move(preview.mono), preview.sampleRate,
-                               source.contentKey, request.targetRegion};
+                               source.contentKey, request.targetRegion, std::move(preview.right)};
         slot.generation = request.generation;
         slot.state.store(static_cast<uint8_t>(SlotState::Pending), std::memory_order_release);
         request = Request{};
@@ -700,10 +719,12 @@ void NotePitchAudition::mixIntoBuffer(juce::AudioBuffer<float>& output,
                 voice.gain = std::max(voice.gain - static_cast<float>(fadeRate),
                                       voice.targetGain);
 
-            const float value = sample * voice.gain;
-            if (value != 0.0f) {
+            const float right = snippet.right.empty() ? sample : snippet.right[static_cast<size_t>(index)];
+            if (output.getNumChannels() == 1) {
+                output.addSample(0, i, 0.5f * (sample + right) * voice.gain);
+            } else {
                 for (int ch = 0; ch < output.getNumChannels(); ++ch)
-                    output.addSample(ch, i, value);
+                    output.addSample(ch, i, (ch % 2 == 0 ? sample : right) * voice.gain);
             }
         }
 
