@@ -1,4 +1,5 @@
 #include "Utils/ManualCorrectionEdit.h"
+#include "Standalone/NoteCurveDraft.h"
 #include <cmath>
 #include <iostream>
 #include <vector>
@@ -185,6 +186,32 @@ bool checkLineAnchorSourceShapeAtRetuneEndpoints()
         && near(unvoiced, 100.0f);
 }
 
+bool checkNoteCurveAndTail()
+{
+    std::vector<float> existing{210, 220, 230, 240, 220, 210, 220, 230, 220};
+    NoteCurveDraft draft(10, existing, 220, false);
+    draft.move(1);
+    draft.draw(4, 0);
+    if (!near(draft.pitchAt(10), 210) || !near(draft.pitchAt(13), 220) || draft.changedPitch(16) != 0)
+        return false;
+    draft.draw(-2, 1200);
+    if (!near(draft.pitchAt(13), 440) || !near(draft.pitchAt(14), std::sqrt(220.0f * 440.0f)))
+        return false;
+    draft.move(200);
+    draft.adjust(100);
+    if (draft.cursor != 18 || draft.value() != 100)
+        return false;
+    NoteCurveDraft tail(10, existing, 220, true);
+    tail.move(-2);
+    tail.adjust(-1200);
+    if (tail.cursor != 14 || tail.changedPitch(12) != 0 || tail.changedPitch(14) != 0
+        || !near(tail.pitchAt(16), 220 / std::sqrt(2.0f)) || !near(tail.pitchAt(18), 110))
+        return false;
+    NoteCurveDraft single(5, {440}, 440, true);
+    single.adjust(-1200);
+    return near(single.pitchAt(5), 220);
+}
+
 bool checkEmptyPlans()
 {
     const auto emptySource = planManualCorrectionOps(
@@ -236,6 +263,7 @@ int main()
         std::cerr << "Manual correction line-anchor shape check failed\n";
         return 1;
     }
+    if (!checkNoteCurveAndTail()) { std::cerr << "Note curve or tail failed\n"; return 1; }
     if (!checkEmptyPlans()) {
         std::cerr << "Manual correction empty-plan check failed\n";
         return 1;

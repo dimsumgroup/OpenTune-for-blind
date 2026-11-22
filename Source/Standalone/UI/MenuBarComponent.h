@@ -38,7 +38,7 @@ public:
     {
         SelectedClip,
         Track,
-        Bus
+        Bus, SelectedClip48, Track48, Bus48
     };
 
     class Listener
@@ -120,7 +120,7 @@ private:
         ImportAudio = 1,
         ExportSelectedClip,
         ExportTrack,
-        ExportBus,
+        ExportBus, ExportClip48, ExportBus48,
         SaveProject,
         OpenProject,
         SaveProjectAs,

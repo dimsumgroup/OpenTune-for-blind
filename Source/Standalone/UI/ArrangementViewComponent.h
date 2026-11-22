@@ -153,6 +153,7 @@ public:
     int getRulerHeight() const noexcept { return rulerHeight_; }
     juce::Rectangle<int> getClipBounds(int trackId, int placementIndex) const { return getPlacementBounds(trackId, placementIndex); }
 
+    juce::String splitPlacementsAt(std::set<StandaloneArrangement::PlacementSelectionKey> placements, double seconds);
     void selectSinglePlacement(int trackId, uint64_t placementId);
 
 private:

@@ -111,6 +111,24 @@ int main()
         if (std::abs(result.getSample(0, entry + s) - 0.5f * tone(trim + s, 247)) > 1e-6f)
             return 9;
     }
+    auto at48 = target;
+    at48.sampleRate = 48000;
+    juce::TemporaryFile dest48(".wav");
+    const auto plan48 = media::buildExportPlan(arrangement, at48, lookup);
+    if (!media::writeExportWav(plan48, dest48.getFile(), Language::English, error))
+        return 13;
+    std::unique_ptr<juce::AudioFormatReader> reader48(wav.createReaderFor(dest48.getFile().createInputStream().release(), true));
+    if (!reader48 || reader48->lengthInSamples != 120000 || reader48->sampleRate != 48000)
+        return 14;
+    juce::AudioBuffer<float> audio48(1, 120000);
+    if (!reader48->read(&audio48, 0, 120000, 0, true, false) || audio48.getMagnitude(0, 95000) > 1e-6f)
+        return 15;
+    for (int s = 1000; s < 23000; ++s) {
+        const double seconds = 0.25 + double(s) / 48000.0;
+        const float expected = 0.125f * std::cos(juce::MathConstants<double>::twoPi * seconds * 247.0);
+        if (std::abs(audio48.getSample(0, 96000 + s) - expected) > 0.001f)
+            return 16;
+    }
     arrangement.removeTrackAndShift(0, arrangement.getNumTracks());
     plan = media::buildExportPlan(arrangement, target, lookup);
     if (plan.target.trackId != 0 || plan.contents != std::vector<ContentKey>{vocalKey})

@@ -16,6 +16,7 @@
 #include "../../Utils/TrackConstants.h"
 #include "../../Utils/WaveformTime.h"
 #include "../StandaloneArrangementHelpers.h"
+#include "../TimelineNavigation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2654,6 +2655,59 @@ bool ArrangementViewComponent::handlePointerShortcut(const KeyShortcutConfig::Ke
     return true;
 }
 
+juce::String ArrangementViewComponent::splitPlacementsAt(std::set<StandaloneArrangement::PlacementSelectionKey> toSplit,
+                                                double splitSeconds)
+{
+    std::optional<double> splitTime;
+    juce::String failure = LOC_RAW("Audio content is unavailable");
+    for (const auto& selected : toSplit)
+    {
+        const int trackId = selected.trackId;
+        const auto placementId = selected.placementId;
+        StandaloneArrangement::Placement placement;
+        if (!getStandalonePlacementById(processor_, trackId, placementId, placement)) continue;
+
+        const auto snapshot = processor_.getContentSnapshot(placement.contentKey);
+        if (snapshot == nullptr) continue;
+        const auto plan = planPlacementSplit(placement, *snapshot, splitSeconds);
+        if (plan.issue != PlacementSplitIssue::None) {
+            if (plan.issue == PlacementSplitIssue::TimeGridEdited)
+                failure = LOC_RAW("Cannot split a time-stretched clip");
+            else if (plan.issue == PlacementSplitIssue::F0NotReady)
+                failure = LOC_RAW("Pitch analysis is required before splitting");
+            else if (plan.issue == PlacementSplitIssue::OutOfRange)
+                failure = LOC_RAW("Leave more than 0.1 seconds on each side of the split");
+            continue;
+        }
+        auto split = commitPlacementSplit(processor_, trackId, placementId, plan);
+        if (split)
+        {
+            processor_.getUndoManager().addAction(
+                std::move(split->undoAction));
+            splitTime = plan.timelineSeconds;
+        }
+    }
+
+    if (splitTime)
+    {
+        auto updatedSelection = getArrangementSelectionState();
+        const PlacementSelectionKey primary{
+            updatedSelection.activeTrackId,
+            updatedSelection.selectedPlacementIds[static_cast<size_t>(updatedSelection.activeTrackId)]};
+        if (primary.trackId >= 0 && primary.placementId != 0)
+            commitPlacementSelection(std::move(updatedSelection), primary);
+        else
+            commitEmptyPlacementSelection(std::move(updatedSelection));
+
+        listeners_.call([this](Listener& l) {
+            l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
+        });
+        invalidateStableScene();
+    }
+    return splitTime ? Loc::format(LOC_RAW("Clip split at {0}"), TimelineNavigation::formatTime(*splitTime))
+                     : failure;
+}
+
 bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
 {
     auto selection = getArrangementSelectionState();
@@ -2775,48 +2829,7 @@ bool ArrangementViewComponent::keyPressed(const juce::KeyPress& key)
         if (selectedTrack_ < 0 || selectedTrack_ >= OpenTuneAudioProcessor::MAX_TRACKS)
             return true;
 
-        double splitSeconds = playHeadState_.getPresentedPositionSeconds();
-        bool anySplit = false;
-
-        // Copy selected placements to a vector to avoid iterator invalidation during split
-        std::vector<std::pair<int, uint64_t>> toSplit;
-        for (const auto& sel : selectedPlacements)
-            toSplit.emplace_back(sel.trackId, sel.placementId);
-
-        for (const auto& [trackId, placementId] : toSplit)
-        {
-            StandaloneArrangement::Placement placement;
-            if (!getStandalonePlacementById(processor_, trackId, placementId, placement)) continue;
-
-            const auto snapshot = processor_.getContentSnapshot(placement.contentKey);
-            if (snapshot == nullptr) continue;
-            const auto plan = planPlacementSplit(placement, *snapshot, splitSeconds);
-            if (plan.issue != PlacementSplitIssue::None) continue;
-            auto split = commitPlacementSplit(processor_, trackId, placementId, plan);
-            if (split)
-            {
-                processor_.getUndoManager().addAction(
-                    std::move(split->undoAction));
-                anySplit = true;
-            }
-        }
-
-        if (anySplit)
-        {
-            auto updatedSelection = getArrangementSelectionState();
-            const PlacementSelectionKey primary{
-                updatedSelection.activeTrackId,
-                updatedSelection.selectedPlacementIds[static_cast<size_t>(updatedSelection.activeTrackId)]};
-            if (primary.trackId >= 0 && primary.placementId != 0)
-                commitPlacementSelection(std::move(updatedSelection), primary);
-            else
-                commitEmptyPlacementSelection(std::move(updatedSelection));
-
-            listeners_.call([this](Listener& l) {
-                l.placementTimingChanged(selectedTrack_, selectedPlacementIndex_);
-            });
-            invalidateStableScene();
-        }
+        splitPlacementsAt(selectedPlacements, playHeadState_.getPresentedPositionSeconds());
         return true;
     }
 

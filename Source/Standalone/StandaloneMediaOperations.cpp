@@ -5,6 +5,8 @@
 #include "Content/StandaloneClipContent.h"
 #include "Content/StandaloneContentRepository.h"
 #include "SourceStore.h"
+#include "DSP/ResamplingManager.h"
+#include <limits>
 #include "Inference/RenderCache.h"
 #include "Render/ContentRenderService.h"
 #include "Render/PlaybackReadSource.h"
@@ -292,7 +294,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
     }
 }
 
-bool writeBufferToWav(const juce::AudioBuffer<float>& buffer,
+bool writeBufferToWav(const juce::AudioBuffer<float>& buffer, int outputRate,
                       const juce::File& file,
                       Language language,
                       juce::String& error)
@@ -311,7 +313,7 @@ bool writeBufferToWav(const juce::AudioBuffer<float>& buffer,
 
     std::unique_ptr<juce::OutputStream> outputStream(stream.release());
     const auto options = juce::AudioFormatWriterOptions{}
-                             .withSampleRate(TimeCoordinate::kRenderSampleRate)
+                             .withSampleRate(outputRate)
                              .withNumChannels(buffer.getNumChannels())
                              .withBitsPerSample(kExportBitsPerSample);
     auto writer = wav.createWriterFor(outputStream, options);
@@ -631,7 +633,10 @@ bool writeExportWav(const ExportPlan& plan,
                                           ? TimeCoordinate::secondsToSamplesCeil(
                                                 plan.clips.front().playback.durationSeconds, sampleRate)
                                           : TimeCoordinate::secondsToSamplesCeil(plan.outputEndSec, sampleRate);
-    if (outputLength <= 0) {
+    const int outputRate = plan.target.sampleRate;
+    const auto destinationFrames = std::llround(static_cast<double>(outputLength) * outputRate / sampleRate);
+    if ((outputRate != 44100 && outputRate != 48000) || outputLength > std::numeric_limits<int>::max()
+        || destinationFrames > std::numeric_limits<int>::max() || outputLength <= 0) {
         error = Loc::get(language, "Total audio length is zero or invalid");
         return false;
     }
@@ -642,7 +647,20 @@ bool writeExportWav(const ExportPlan& plan,
     const double outputOrigin = clip ? plan.clipStartSec : 0.0;
     for (const auto& clipPlan : plan.clips)
         renderExportPlacement(clipPlan.playback, clipPlan.trackVolume, outputOrigin, output, outputLength);
-    return writeBufferToWav(output, file, language, error);
+    if (outputRate == sampleRate)
+        return writeBufferToWav(output, outputRate, file, language, error);
+    ResamplingManager converter;
+    juce::AudioBuffer<float> converted(output.getNumChannels(), static_cast<int>(destinationFrames));
+    for (int ch = 0; ch < output.getNumChannels(); ++ch) {
+        const auto samples = converter.resampleExactLength(output.getReadPointer(ch), output.getNumSamples(),
+            sampleRate, outputRate, converted.getNumSamples());
+        if (samples.size() != static_cast<size_t>(converted.getNumSamples())) {
+            error = Loc::get(language, "Audio export failed");
+            return false;
+        }
+        converted.copyFrom(ch, 0, samples.data(), converted.getNumSamples());
+    }
+    return writeBufferToWav(converted, outputRate, file, language, error);
 }
 
 struct ExportOperation::State {

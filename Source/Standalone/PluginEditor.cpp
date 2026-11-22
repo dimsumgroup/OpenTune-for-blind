@@ -3136,6 +3136,9 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
     juce::String targetName, defaultFileName;
     auto dialogTitle = LOC(kExportAudioFile);
     switch (exportType) {
+        case ExportType::SelectedClip48:
+            target.sampleRate = 48000;
+            [[fallthrough]];
         case ExportType::SelectedClip: {
             const int index = getStandaloneSelectedPlacementIndex(processorRef_, track);
             target.kind = StandaloneMediaOperations::ExportKind::Clip;
@@ -3149,6 +3152,9 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
             defaultFileName = "selected_clip.wav";
             break;
         }
+        case ExportType::Track48:
+            target.sampleRate = 48000;
+            [[fallthrough]];
         case ExportType::Track:
             if (!arrangement || arrangement->getNumPlacements(track) == 0) {
                 ConfirmDialogContent::showMessage(&contentRoot_, LOC(kExportFailed), LOC_RAW("No audio clips to export"));
@@ -3161,6 +3167,9 @@ void OpenTuneAudioProcessorEditor::exportAudioRequested(MenuBarComponent::Export
             dialogTitle = Loc::format(LOC_RAW("Export {0} from project start"), describeTrack(track));
             defaultFileName = "track_" + juce::String(track + 1) + ".wav";
             break;
+        case ExportType::Bus48:
+            target.sampleRate = 48000;
+            [[fallthrough]];
         case ExportType::Bus:
             target.kind = StandaloneMediaOperations::ExportKind::Master;
             targetName = LOC(kBusMasterMix);
@@ -4470,7 +4479,8 @@ void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& 
 {
     using namespace KeyboardTuningCommands;
     ids.add(openNotes, importVocal, playPause, nextNote, previousNote, compareNote);
-    ids.add(trackpadPitch, exportAlignedTrack);
+    ids.add(exportTrack48);
+    ids.add(trackpadPitch, exportAlignedTrack, drawCurve, editTail, readClipRange, splitSelectedClip);
     for (size_t i = 0; i < noteAdjustments.size(); ++i)
         ids.add(firstNoteAdjustment + static_cast<int>(i));
     for (int id = backFive; id <= resetTrackVolume; ++id)
@@ -4485,6 +4495,8 @@ void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::Appl
     const auto* adjustment = adjustmentForCommand(id);
     if (adjustment)
         info.shortName = LOC_RAW(adjustment->name);
+    else if (const auto* label = detailedEditName(id))
+        info.shortName = LOC_RAW(label);
     else if (id == exportAlignedTrack)
         info.shortName = LOC_RAW("Export selected track from project start...");
     else if (id == trackpadPitch)
@@ -4532,14 +4544,34 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
     if (onboardingOverlay_ != nullptr && onboardingOverlay_->isActive() && !dismissOnboarding())
         return false;
     const auto* adjustment = adjustmentForCommand(id);
-    if (id == exportAlignedTrack)
+    if (id == exportTrack48)
+        exportAudioRequested(MenuBarComponent::ExportType::Track48);
+    else if (id == exportAlignedTrack)
         exportAudioRequested(MenuBarComponent::ExportType::Track);
-    else if (id == openNotes)
+    else if (id == readClipRange || id == splitSelectedClip) {
+        const int track = getStandaloneActiveTrack(processorRef_);
+        const auto* arrangement = processorRef_.getStandaloneArrangement();
+        StandaloneArrangement::Placement clip;
+        if (!arrangement || !arrangement->getPlacementById(track, arrangement->getSelectedPlacementId(track), clip)) {
+            a11y::announce(*this, LOC(kNoAudioClipSelected));
+        } else if (id == readClipRange) {
+            auto label = Loc::format(LOC(kSelectedPlacement), juce::String(track + 1),
+                juce::String(arrangement->getSelectedPlacementIndex(track) + 1));
+            a11y::announce(*this, label + ", " + clip.name + ", " +
+                Loc::format(LOC_RAW("Start {0}, end {1}, duration {2}"),
+                    TimelineNavigation::formatTime(clip.timelineStartSeconds),
+                    TimelineNavigation::formatTime(clip.timelineEndSeconds()),
+                    TimelineNavigation::formatTime(clip.durationSeconds)));
+        } else {
+            const auto time = processorRef_.getPosition();
+            a11y::announce(*this, arrangementView_.splitPlacementsAt({{track, clip.placementId}}, time));
+        }
+    } else if (id == openNotes)
         openNotesForKeyboard(true);
-    else if (id == nextNote || id == previousNote || id == compareNote || id == trackpadPitch || adjustment) {
+    else if (id == nextNote || id == previousNote || id == compareNote || id == trackpadPitch || id == drawCurve || id == editTail || adjustment) {
         enableKeyboardTuning();
         if (isWorkspaceView_ || !pianoRoll_.editedContentKey().isValid()) {
-            if (adjustment || id == trackpadPitch) {
+            if (adjustment || id == trackpadPitch || id == drawCurve || id == editTail) {
                 a11y::announce(*this, LOC_RAW("Open the vocal clip and select one note"));
                 return true;
             }
@@ -4550,7 +4582,9 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
         if (adjustment) {
             if (adjustment->parameter != NoteParameter::Drift || pianoRoll_.isOpenDyne())
                 pianoRoll_.useAccessibleNoteControl(adjustment->action, adjustment->parameter);
-        } else if (id == trackpadPitch)
+        } else if (id == drawCurve || id == editTail)
+            pianoRoll_.startNoteCurve(id == editTail);
+        else if (id == trackpadPitch)
             pianoRoll_.startTrackpadPitch();
         else if (id == compareNote)
             pianoRoll_.compareSelectedNote();

@@ -46,7 +46,29 @@ OpenDyne 的 Shift 加 K 減少這粒音的音高漂移，Shift 加 L 增加，�
 
 在獨立版按 Command 加數字選人聲軌，例如人聲在第二軌就按 Command 加 2。按 Command 加 Shift 加 E，或在 File 選單的 Export Audio 選「從工程起點匯出所選軌道」。儲存視窗的標題包含軌號、片段數量及第一個片段的名稱（如有）。選好檔名並儲存後，完成訊息會報出軌號、WAV 長度和儲存位置。
 
-WAV 是 44.1 kHz 單聲道，由 OpenTune 工程零秒一直到所選軌最後一個片段結束，保留人聲片段之間和之前的空白。伴奏在另一軌時，可以繼續開着伴奏。假如 OpenTune 的零秒對應 Logic 工程的第一小節，便把匯出的 WAV 放回第一小節。如果原先只從副歌開始送入 OpenTune，就放回 Logic 裏當時副歌的起點。
+這個快捷鍵匯出的 WAV 是 44.1 kHz 單聲道，由 OpenTune 工程零秒一直到所選軌最後一個片段結束，保留人聲片段之間和之前的空白。伴奏在另一軌時，可以繼續開着伴奏。假如 OpenTune 的零秒對應 Logic 工程的第一小節，便把匯出的 WAV 放回第一小節。如果原先只從副歌開始送入 OpenTune，就放回 Logic 裏當時副歌的起點。
+
+## 用觸控板或鍵盤畫音高曲線
+
+1. 選取一粒音
+按 Command 加數字選人聲軌，Command 加 L 開啟人聲片段，Command 加 N 選下一粒音。按 Command 加 Shift 加 C 開始畫這粒音的音高曲線。
+
+2. 用觸控板畫線
+用一隻手指做平時移動滑鼠指標的動作。程式從這粒音可聽部分的開頭開始，向右移是向音尾前進，向左移是返回音頭。向上移提高音高，向下移降低音高。水平移動會在經過的位置畫出同一個目標音高；向右上方斜移會畫出上滑音。指標在進入模式時的位置就是操作起點，無須在畫面尋找音符。要跳到中段才落筆，可以先用右方向鍵移到想改的位置，再移動手指。畫過的位置可以往回重畫。
+
+3. 用鍵盤落點
+左右方向鍵每次移一個音高分析格，加 Shift 每次移十格。上下方向鍵每次調一音分，加 Shift 每次調十音分。K 和 L 也可降低和提高。按 A 在當前位置固定一個點。程式會連接相鄰的點。例如只改中段，可以在中段之前按 A，在中段把音高推高，再在中段之後按 A 固定原有的音高。按 I 可讀出當前的工程時間及調整音分。若 VoiceOver 的觸控板手勢接管了指標，整個流程亦可用這組鍵完成。
+
+4. 試聽及套用
+移動時會循環試聽當前位置附近的一小段人聲。這是即時變速試聽。進入模式時會有操作提示，調音期間可按 I 查詢。按 Return 套用整條線，Escape 放棄；焦點離開 Notes 時，未套用的試調亦會取消。套用後按 Command 加 Shift 加 P，先聽原唱，再聽正式修音，或按空白鍵從目前的人聲位置跟伴奏合聽。Command 加 Z 可一次撤銷整次畫線。
+
+5. 只調尾音
+選一粒音，按 Command 加 Shift 加 Y。預設從這粒音可聽部分約四分之三處開始。左右鍵調尾段起點，上下鍵或 K、L 調尾端升降的音分。這個調整從起點逐漸加到尾端，可保留原本的滑音和顫音。按 I 讀出起點和尾端音分，Return 套用，Escape 取消。
+
+6. 片段及 Logic 匯出
+Command 加 Shift 加 R 讀出所選片段的軌號、片段編號、起點、終點及長度。
+Command 加 G 可輸入工程時間。Command 加 Shift 加 X 在播放頭附近的音高分析格分割所選片段，並讀出實際分割時間。分割點兩邊各需超過 0.1 秒，並且片段已完成音高分析。已做時間伸縮的片段受原版分割功能限制。Command 加 Z 可撤銷分割。
+Command 加 Option 加 E 匯出所選軌道為 48 kHz WAV。Command 加 Shift 加 E 匯出 44.1 kHz WAV。兩者都從工程零秒開始。48 kHz 片段和總混音亦可從 File、Export Audio、48 kHz 選取。
 
 ## Verification
 
@@ -60,6 +82,8 @@ Linux regression checks cover Notes shortcut-to-command mapping, start and end e
 
 The Linux `AlignedTrackExportTests` fixture prepares vocal and accompaniment inputs through the import preparation code, seeks on the vocal track, publishes deterministic corrected samples into the render cache, then writes and reads a real WAV. It checks every sample of a trimmed, attenuated vocal starting at two seconds, the silent lead-in, exclusion of the accompaniment, file length, stable selection after a track switch or removal, and rejection of missing audio. The fixture exercises cached output; singer audio, live neural rendering and the native macOS save dialog and VoiceOver focus are pending real-device checks.
 
+Curve and tail editing reuse the manual pitch-correction transaction and its undo. ManualCorrectionEditTests exercises absolute-pitch horizontal and reverse strokes, interpolation, untouched frames, and a tail ramp over a varying baseline. AlignedTrackExportTests checks real WAV data at both rates, including duration and pitch after conversion. The 48 kHz file is produced by resampling the existing 44.1 kHz render. The project uses the same placement split planner for keyboard and visual edits.
+
 ## Next task
 
-A local pitch-curve edit for only the end of a sustained note is the next vocal refinement to consider. Arrangement clip editing follows the vocal workflow, starting with clip range readout and splitting at the playhead. Confirm the two-track workflow and re-import at the matching origin in Logic on macOS when the user chooses to test.
+On macOS when available, check the new commands in both editing schemes, actual VoiceOver speech and trackpad pointer delivery, and compare a drawn vocal with its rendered result. Check focus after splitting and re-import the 48 kHz stem at the matching origin in Logic.

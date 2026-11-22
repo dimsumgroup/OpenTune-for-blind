@@ -21,6 +21,7 @@
 #include "ViewMapper.h"
 #include "ToolIds.h"
 #include "../TrackpadPitchGesture.h"
+#include "../NoteCurveDraft.h"
 #include "UIColors.h"
 #include "Utils/F0Timeline.h"
 #include "Utils/AudioEditingScheme.h"
@@ -494,6 +495,11 @@ public:
     bool handleListeningShortcut(const juce::KeyPress&);
     void compareSelectedNote();
     void startTrackpadPitch();
+    void startNoteCurve(bool tail);
+    void moveCurvePointer();
+    void listenAtCurveCursor(bool reposition);
+    void describeCurveCursor(bool includeHelp = false);
+    void commitNoteCurve(const NoteCurveDraft& draft);
     void startPitchPreview(int holdKey);
     void updatePreviewCents(int cents);
     void finishPitchPreview(bool commit);
@@ -509,6 +515,10 @@ public:
         float baseRatio;
         double pressedAtMs;
         std::optional<TrackpadPitchGesture> trackpad;
+        std::optional<NoteCurveDraft> curve;
+        juce::Point<int> lastPointer;
+        int pointerRemainderX = 0;
+        int pointerRemainderY = 0;
     };
     void seekToFocusedNote(const std::vector<Note>& notes, int index);
     std::optional<double> explicitSeekAnchor_;

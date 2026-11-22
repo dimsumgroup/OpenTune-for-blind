@@ -53,6 +53,19 @@ inline constexpr std::array<NoteAdjustment, 6> noteAdjustments {{
 
 inline constexpr juce::CommandID exportAlignedTrack = firstNoteAdjustment + static_cast<int>(noteAdjustments.size());
 
+enum : juce::CommandID { drawCurve = exportAlignedTrack + 1, editTail, readClipRange, splitSelectedClip, exportTrack48 };
+inline const char* detailedEditName(juce::CommandID id)
+{
+    switch (id) {
+        case exportTrack48: return "Export selected track at 48 kHz";
+        case drawCurve: return "Draw note pitch curve";
+        case editTail: return "Adjust note tail";
+        case readClipRange: return "Read selected clip range";
+        case splitSelectedClip: return "Split selected clip at playhead";
+        default: return nullptr;
+    }
+}
+
 inline const NoteAdjustment* adjustmentForCommand(juce::CommandID id)
 {
     const int index = id - firstNoteAdjustment;
@@ -99,6 +112,11 @@ inline const char* trackMixName(juce::CommandID id)
 inline juce::KeyPress shortcut(juce::CommandID id)
 {
     const int cmd = juce::ModifierKeys::commandModifier;
+    if (id == exportTrack48) return {'E', cmd | juce::ModifierKeys::altModifier, 0};
+    if (id == drawCurve) return {'C', cmd | juce::ModifierKeys::shiftModifier, 0};
+    if (id == editTail) return {'Y', cmd | juce::ModifierKeys::shiftModifier, 0};
+    if (id == readClipRange) return {'R', cmd | juce::ModifierKeys::shiftModifier, 0};
+    if (id == splitSelectedClip) return {'X', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == openNotes) return {'L', cmd, 0};
     if (id == exportAlignedTrack) return {'E', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == importVocal) return {'I', cmd | juce::ModifierKeys::shiftModifier, 0};

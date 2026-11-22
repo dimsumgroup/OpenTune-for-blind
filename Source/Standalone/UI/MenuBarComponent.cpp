@@ -114,6 +114,8 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::playPause, LOC(kPlayPause));
                     juce::PopupMenu noteEditing;
                     noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::trackpadPitch);
+                    noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::drawCurve);
+                    noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::editTail);
                     for (size_t i = 0; i < KeyboardTuningCommands::noteAdjustments.size(); ++i) {
                         const auto& edit = KeyboardTuningCommands::noteAdjustments[i];
                         const juce::KeyPress key(edit.key, edit.shift ? juce::ModifierKeys::shiftModifier : 0, 0);
@@ -125,6 +127,8 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                     juce::PopupMenu navigation;
                     for (int id = KeyboardTuningCommands::backFive; id <= KeyboardTuningCommands::readPosition; ++id)
                         navigation.addCommandItem(standaloneKeyboardCommands, id, LOC_RAW(KeyboardTuningCommands::navigationName(id)));
+                    navigation.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::readClipRange);
+                    navigation.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::splitSelectedClip);
                     menu.addSubMenu(LOC_RAW("Move playhead"), navigation);
                     juce::PopupMenu trackMix;
                     for (int id = KeyboardTuningCommands::readTrackMix; id <= KeyboardTuningCommands::resetTrackVolume; ++id)
@@ -143,6 +147,13 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                 else
                     exportMenu.addItem(ExportTrack, LOC(kExportTrack));
                 exportMenu.addItem(ExportBus, LOC(kExportBus));
+                if (standaloneKeyboardCommands) {
+                    juce::PopupMenu higherRate;
+                    higherRate.addItem(ExportClip48, LOC(kExportSelectedClip));
+                    higherRate.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::exportTrack48);
+                    higherRate.addItem(ExportBus48, LOC(kExportBus));
+                    exportMenu.addSubMenu("48 kHz", higherRate);
+                }
                 menu.addSubMenu(LOC(kExportAudio), exportMenu);
 
                 menu.addSeparator();
@@ -262,6 +273,12 @@ void MenuBarComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             break;
 
         // 导出选项 - 使用ExportType枚举
+        case ExportClip48:
+            listeners_.call([](Listener& l) { l.exportAudioRequested(ExportType::SelectedClip48); });
+            break;
+        case ExportBus48:
+            listeners_.call([](Listener& l) { l.exportAudioRequested(ExportType::Bus48); });
+            break;
         case ExportSelectedClip:
             listeners_.call([](Listener& l) { l.exportAudioRequested(ExportType::SelectedClip); });
             break;

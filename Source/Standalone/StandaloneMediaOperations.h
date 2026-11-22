@@ -60,6 +60,7 @@ struct ExportTarget {
     int trackId = 0;
     std::uint64_t placementId = 0;
     StandaloneArrangement::TrackIdentity trackIdentity = 0;
+    int sampleRate = 44100;
 };
 
 struct ExportClip {
