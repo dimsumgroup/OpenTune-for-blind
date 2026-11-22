@@ -54,6 +54,63 @@ inline constexpr std::array<NoteAdjustment, 6> noteAdjustments {{
 inline constexpr juce::CommandID exportAlignedTrack = firstNoteAdjustment + static_cast<int>(noteAdjustments.size());
 
 enum : juce::CommandID { drawCurve = exportAlignedTrack + 1, editTail, readClipRange, splitSelectedClip, exportTrack48, returnToDraft, draftMix };
+enum : juce::CommandID {
+    previousClip = draftMix + 1, nextClip, findClip, renameClip,
+    clipStartEarlier, clipStartLater, clipEndEarlier, clipEndLater,
+    auditionClipStart, auditionClipEnd,
+    noteDetails, noteAudition, noteResetPitch, noteSplit, noteMerge,
+    noteLessModulation, noteMoreModulation, noteLessVolume, noteMoreVolume, noteEq, autoCorrect,
+    previousTimeHandle, nextTimeHandle, readTimeHandle, addTimeHandle,
+    moveTimeHandleEarlier, moveTimeHandleLater, removeTimeHandle
+};
+
+inline constexpr std::array<const char*, 7> timeHandleCommandNames {{
+    "Previous time handle", "Next time handle", "Read selected time handle",
+    "Insert time handle at playhead", "Move time handle earlier by 10 ms",
+    "Move time handle later by 10 ms", "Remove selected time handle"
+}};
+
+inline const char* clipCommandName(juce::CommandID id)
+{
+    switch (id) {
+        case previousClip: return "Previous clip on selected track";
+        case nextClip: return "Next clip on selected track";
+        case findClip: return "Find clip by name or time...";
+        case renameClip: return "Rename selected clip...";
+        case clipStartEarlier: return "Move clip start earlier by 10 ms";
+        case clipStartLater: return "Move clip start later by 10 ms";
+        case clipEndEarlier: return "Move clip end earlier by 10 ms";
+        case clipEndLater: return "Move clip end later by 10 ms";
+        case auditionClipStart: return "Audition around clip start";
+        case auditionClipEnd: return "Audition around clip end";
+        default: return nullptr;
+    }
+}
+
+struct NoteCommand {
+    const char* name;
+    NoteControl action;
+    NoteParameter parameter = NoteParameter::PitchCent;
+};
+
+inline constexpr std::array<NoteCommand, 9> noteCommands {{
+    { "Read selected note details", NoteControl::Details },
+    { "Audition selected note", NoteControl::Audition },
+    { "Restore selected note pitch", NoteControl::OriginalPitch },
+    { "Split selected note", NoteControl::Split },
+    { "Merge selected note with next", NoteControl::Merge },
+    { "Reduce note modulation by 1%", NoteControl::Decrease, NoteParameter::Modulation },
+    { "Increase note modulation by 1%", NoteControl::Increase, NoteParameter::Modulation },
+    { "Lower note volume by 0.1 dB", NoteControl::Decrease, NoteParameter::Volume },
+    { "Raise note volume by 0.1 dB", NoteControl::Increase, NoteParameter::Volume }
+}};
+
+inline const NoteCommand* noteCommand(juce::CommandID id)
+{
+    const int index = id - noteDetails;
+    return juce::isPositiveAndBelow(index, static_cast<int>(noteCommands.size()))
+        ? &noteCommands[static_cast<size_t>(index)] : nullptr;
+}
 inline const char* detailedEditName(juce::CommandID id)
 {
     switch (id) {
@@ -114,6 +171,17 @@ inline const char* trackMixName(juce::CommandID id)
 inline juce::KeyPress shortcut(juce::CommandID id)
 {
     const int cmd = juce::ModifierKeys::commandModifier;
+    if (id == previousClip || id == nextClip) return {id == previousClip ? '[' : ']', cmd, 0};
+    if (id == findClip) return {'F', cmd | juce::ModifierKeys::shiftModifier, 0};
+    if (id == renameClip) return {'R', cmd | juce::ModifierKeys::altModifier, 0};
+    if (id == auditionClipStart || id == auditionClipEnd)
+        return {id == auditionClipStart ? 'U' : 'O', cmd | juce::ModifierKeys::shiftModifier, 0};
+    if (id >= clipStartEarlier && id <= clipEndLater) {
+        const bool end = id >= clipEndEarlier;
+        const bool later = id == clipStartLater || id == clipEndLater;
+        return {later ? 'O' : 'U', cmd | juce::ModifierKeys::altModifier
+                                 | (end ? juce::ModifierKeys::shiftModifier : 0), 0};
+    }
     if (id == returnToDraft) return {'D', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == exportTrack48) return {'E', cmd | juce::ModifierKeys::altModifier, 0};
     if (id == drawCurve) return {'C', cmd | juce::ModifierKeys::shiftModifier, 0};

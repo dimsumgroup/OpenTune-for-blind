@@ -248,6 +248,10 @@ private:
     juce::PopupMenu makeTrackMenu();
     juce::PopupMenu makeClipMenu();
     bool openClipFromMenu(StandaloneArrangement::PlacementSelectionKey key);
+    void selectClipForKeyboard(const StandaloneArrangement::ClipMenuEntry& entry);
+    void showClipFinder();
+    void showRenameClipDialog(StandaloneArrangement::PlacementSelectionKey key, const juce::String& name);
+    void performClipCommand(juce::CommandID id);
     void showPreferencesDialog();
     void syncSharedAppPreferences();
     void syncTrackColorsToPanel();

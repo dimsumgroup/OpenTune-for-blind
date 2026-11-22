@@ -2,6 +2,7 @@
 #include "Standalone/StandaloneMediaOperations.h"
 #include "Standalone/KeyboardTuningCommands.h"
 #include "Inference/RenderCache.h"
+#include "Utils/PlacementActions.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <cmath>
 #include <cstdio>
@@ -91,6 +92,35 @@ int main()
         out = key == vocalKey ? vocal : piano;
         return true;
     };
+
+    const auto closeTime = [](double actual, double expected) { return std::abs(actual - expected) < 1.0e-9; };
+    const auto trimStart = planPlacementTrim(voice, *vocal.contentSnapshot, 1, true, 2.01);
+    const auto trimEnd = planPlacementTrim(voice, *vocal.contentSnapshot, 1, false, 2.49);
+    if (!trimStart || !trimEnd || !closeTime(trimStart->after.clipInSeconds, 0.26)
+        || !closeTime(trimStart->after.timelineEndSeconds(), 2.5)
+        || !closeTime(trimEnd->after.timelineStartSeconds, 2.0)
+        || !closeTime(trimEnd->after.durationSeconds, 0.49)
+        || planPlacementTrim(voice, *vocal.contentSnapshot, 1, false, 2.76))
+        return 29;
+
+    // Listen around the cut on the chosen track. The backing on track 1 must stay out.
+    auto leadIn = accompaniment;
+    leadIn.placementId = 0;
+    leadIn.durationSeconds = 0.25;
+    leadIn.timelineStartSeconds = 1.75;
+    if (!arrangement.insertPlacement(1, leadIn)) return 26;
+    juce::AudioBuffer<float> edge;
+    if (!media::renderClipEdgeAudition(arrangement, lookup, 1, voice.placementId, true, edge)
+        || edge.getNumSamples() != 3 * rate / 2 || edge.getMagnitude(0, rate / 2) != 0.0f)
+        return 27;
+    const int boundary = 3 * rate / 4;
+    if (std::abs(edge.getSample(0, rate / 2) - tone(0, 660)) > 0.0001f
+        || std::abs(edge.getSample(1, rate / 2) - 0.5f * tone(0, 660)) > 0.0001f
+        || std::abs(edge.getSample(0, boundary) - 0.5f * tone(trim, 247)) > 0.0001f
+        || !media::renderClipEdgeAudition(arrangement, lookup, 1, voice.placementId, false, edge)
+        || edge.getMagnitude(boundary, edge.getNumSamples() - boundary) != 0.0f
+        || !arrangement.retirePlacement(1, leadIn.placementId))
+        return 28;
 
     // Start inside the trimmed vocal. Substitute the draft exactly once and retain the stereo backing.
     const juce::Range<double> listen{2.125, 2.375};
@@ -197,5 +227,5 @@ int main()
     arrangement.removeTrackAndShift(0, arrangement.getNumTracks());
     if (!media::buildExportPlan(arrangement, target, lookup).targetGone)
         return 11;
-    std::puts("Aligned track export passed: two sources, seek, corrected vocal only, exact leading silence, length and track identity.");
+    std::puts("Clip trim, boundary audition, draft mix and aligned track export passed.");
 }

@@ -105,6 +105,12 @@ int main()
     c.getAudioEditingScheme = [&] { return scheme; };
     c.getEditableContentSnapshot = [&] { return snapshot; };
     c.getActiveContentTimeGrid = [&] { return snapshot->timeGrid; };
+    c.getContentProjection = [] { return ContentTimelineProjection{10.0, 2.0, 0.5, 2.0}; };
+    c.commitTimeGrid = [&](auto next, auto previous, juce::String) {
+        if (snapshot->timeGrid != previous) return false;
+        snapshot->timeGrid = std::move(next);
+        return true;
+    };
     c.getF0Timeline = [] { return F0Timeline(441, 44100, 300); };
     c.getNotesRevision = [&] { return revision; };
     c.getRetuneSpeed = [] { return 0.5f; };
@@ -148,6 +154,32 @@ int main()
         return result;
     };
     PianoRollToolHandler handler(std::move(c));
+    {
+        using Action = TimeHandleControl;
+        const auto original = snapshot->timeGrid;
+        handler.useTimeHandleControl(Action::Insert, 9.0);
+        check(snapshot->timeGrid == original, "time handle insertion rejects a cursor outside the clip");
+        handler.useTimeHandleControl(Action::Insert, 10.5);
+        const auto id = state.timeTool.selectedHandleId;
+        const auto find = [&] {
+            const auto& handles = snapshot->timeGrid->handles();
+            return std::find_if(handles.begin(), handles.end(), [id](const auto& h) { return h.id == id; });
+        };
+        const auto inserted = find();
+        check(inserted != snapshot->timeGrid->handles().end() && close(inserted->source_seconds, 1.0),
+              "time handle insertion respects placement trim");
+        handler.useTimeHandleControl(Action::Later, 10.5);
+        const auto moved = find();
+        check(moved != snapshot->timeGrid->handles().end() && close(moved->output_seconds, 1.01),
+              "time handle moves by 10 ms on the project clock");
+        state.timeTool.selectedHandleId = 0;
+        handler.useTimeHandleControl(Action::Next, 10.5);
+        check(state.timeTool.selectedHandleId == id, "time handle navigation skips the endpoints");
+        handler.useTimeHandleControl(Action::Remove, 10.5);
+        check(find() == snapshot->timeGrid->handles().end() && state.timeTool.selectedHandleId == 0,
+              "time handle removal clears the selection");
+        snapshot->timeGrid = original;
+    }
     const auto use = [&](NoteControl action, NoteParameter param = NoteParameter::PitchCent, int steps = 1) {
         handler.useNoteControl(action, param, steps);
     };

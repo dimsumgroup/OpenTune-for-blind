@@ -1200,6 +1200,7 @@ void ParameterPanel::setPitchShiftIndicator(int semitone, int cents)
         }
         pitchShiftButton_->setButtonText(text);
     }
+    pitchShiftButton_->setTitle(pitchShiftButton_->getButtonText());
 }
 
 void ParameterPanel::setupHeader(juce::Label& label, const juce::String& text)
@@ -1316,6 +1317,7 @@ void ParameterPanel::setAutoButtonPresentation(const AutoButtonPresentation& pre
     // OpenTune（CorrectedF0Primary）显示 AUTO；OpenDyne（NotesPrimary）显示 SNAP。
     // setOpenDyneMode → refreshLocalizedText → setAutoButtonPresentation 自动同步。
     autoTuneToolButton_->setTextIcon(openDyneMode_ ? "SNAP" : "AUTO");
+    autoTuneToolButton_->setTitle(openDyneMode_ ? LOC_RAW("Pitch snap") : LOC(kTooltipAutoTune));
     autoTuneToolButton_->setTooltip(buildAutoButtonTooltip(autoButtonPresentation_));
 }
 

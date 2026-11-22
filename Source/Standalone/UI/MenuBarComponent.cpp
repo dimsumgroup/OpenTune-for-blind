@@ -125,7 +125,20 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                             KeyboardTuningCommands::firstNoteAdjustment + static_cast<int>(i),
                             LOC_RAW(edit.name) + " (" + key.getTextDescription() + ")");
                     }
+                    for (int id = KeyboardTuningCommands::noteDetails; id <= KeyboardTuningCommands::noteEq; ++id)
+                        noteEditing.addCommandItem(standaloneKeyboardCommands, id);
                     menu.addSubMenu(LOC_RAW("Adjust selected note"), noteEditing);
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::autoCorrect);
+                    juce::PopupMenu timeEditing;
+                    for (int id = KeyboardTuningCommands::previousTimeHandle; id <= KeyboardTuningCommands::removeTimeHandle; ++id)
+                        timeEditing.addCommandItem(standaloneKeyboardCommands, id);
+                    menu.addSubMenu(LOC(kToolTimeTool), timeEditing);
+                    juce::PopupMenu clipEditing;
+                    for (int id = KeyboardTuningCommands::previousClip; id <= KeyboardTuningCommands::auditionClipEnd; ++id)
+                        clipEditing.addCommandItem(standaloneKeyboardCommands, id);
+                    clipEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::readClipRange);
+                    clipEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::splitSelectedClip);
+                    menu.addSubMenu(LOC_RAW("Clip navigation and editing"), clipEditing);
                     juce::PopupMenu navigation;
                     for (int id = KeyboardTuningCommands::backFive; id <= KeyboardTuningCommands::readPosition; ++id)
                         navigation.addCommandItem(standaloneKeyboardCommands, id, LOC_RAW(KeyboardTuningCommands::navigationName(id)));

@@ -1206,6 +1206,11 @@ void PianoRollToolHandler::useNoteControl(NoteControl action, NoteParameter para
         moveSelectedNotesPitchByKeyboard(0, false, true);
         return;
     }
+    if (action == NoteControl::Equalizer) {
+        ctx_.setCurrentTool(ToolId::Eq);
+        applyNoteDefaultActionByKeyboard();
+        return;
+    }
     const int direction = action == NoteControl::Increase ? steps : -steps;
     switch (parameter) {
         case NoteParameter::PitchCent:     moveSelectedNotesPitchByKeyboard(direction, true); break;
@@ -4148,6 +4153,86 @@ bool PianoRollToolHandler::handleTimeToolDeleteSelected()
     tt.hoveredHandleId  = 0;
     // commitTimeGrid already triggers cache dirty internally.
     return true;
+}
+
+juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action, double timelineCursor)
+{
+    using Action = TimeHandleControl;
+    const auto grid = ctx_.getActiveContentTimeGrid ? ctx_.getActiveContentTimeGrid() : nullptr;
+    const auto projection = ctx_.getContentProjection();
+    if (!grid || !projection.isValid() || !ctx_.commitTimeGrid)
+        return LOC_RAW("No editable time grid");
+
+    auto& selection = ctx_.getState().timeTool;
+    const auto describe = [&projection](const TimeHandle& handle) {
+        return Loc::format(LOC_RAW("Time handle at {0} seconds"),
+                           juce::String(projection.projectContentTimeToTimeline(handle.output_seconds), 2));
+    };
+    const auto& handles = grid->handles();
+    if (action == Action::Insert) {
+        if (timelineCursor <= projection.timelineStartSeconds || timelineCursor >= projection.timelineEndSeconds())
+            return LOC_RAW("Place the playhead inside the clip");
+        const auto insert = planTimeGridInsert(grid, projection.projectTimelineTimeToContent(timelineCursor));
+        if (insert.status != TimeGridInsertStatus::Inserted
+            || !ctx_.commitTimeGrid(insert.snapshot, grid, LOC_RAW("Insert time handle")))
+            return LOC_RAW("Cannot insert a time handle here");
+        selection.selectedHandleId = insert.insertedHandleId;
+        selection.additionalSelectedIds.clear();
+        if (ctx_.repaintTimeGridHandles)
+            ctx_.repaintTimeGridHandles();
+        return Loc::format(LOC_RAW("Time handle inserted at {0} seconds"), juce::String(timelineCursor, 2));
+    }
+
+    const auto visible = [&projection](const TimeHandle& handle) {
+        const double time = projection.projectContentTimeToTimeline(handle.output_seconds);
+        return !handle.isEndpoint() && time >= projection.timelineStartSeconds && time < projection.timelineEndSeconds();
+    };
+    const auto current = std::find_if(handles.begin(), handles.end(), [&](const auto& handle) {
+        return handle.id == selection.selectedHandleId && visible(handle);
+    });
+    if (action == Action::Previous || action == Action::Next) {
+        const TimeHandle* target = nullptr;
+        if (action == Action::Next) {
+            const auto next = std::find_if(current == handles.end() ? handles.begin() : std::next(current),
+                                           handles.end(), visible);
+            if (next != handles.end())
+                target = &*next;
+        } else {
+            const auto previous = std::find_if(std::make_reverse_iterator(current), handles.rend(), visible);
+            if (previous != handles.rend())
+                target = &*previous;
+        }
+        if (!target)
+            return LOC_RAW("No time handle in that direction");
+        selection.selectedHandleId = target->id;
+        selection.additionalSelectedIds.clear();
+        if (ctx_.repaintTimeGridHandles)
+            ctx_.repaintTimeGridHandles();
+        return describe(*target);
+    }
+    if (current == handles.end())
+        return LOC_RAW("No time handle selected");
+    if (action == Action::Read)
+        return describe(*current);
+    if (action == Action::Remove) {
+        return handleTimeToolDeleteSelected() ? LOC_RAW("Time handle removed") : LOC_RAW("Cannot remove time handle");
+    }
+
+    const double timeline = projection.projectContentTimeToTimeline(current->output_seconds)
+        + (action == Action::Earlier ? -0.01 : 0.01);
+    if (timeline <= projection.timelineStartSeconds || timeline >= projection.timelineEndSeconds())
+        return LOC_RAW("Time handle boundary reached");
+    bool rejected = false;
+    const auto moved = planTimeGridDrag(grid, current->id, current->output_seconds,
+        projection.projectTimelineTimeToContent(timeline), current->id, {}, false, rejected);
+    if (moved == nullptr)
+        return LOC_RAW("Time handle boundary reached");
+    for (const auto& handle : moved->handles()) {
+        if (handle.id == current->id && handle.output_seconds != current->output_seconds
+            && ctx_.commitTimeGrid(moved, grid, LOC_RAW("Drag time handle")))
+            return describe(handle);
+    }
+    return LOC_RAW("Time handle boundary reached");
 }
 
 // ============================================================================

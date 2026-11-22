@@ -280,6 +280,28 @@ std::vector<StandaloneArrangement::ClipMenuEntry> StandaloneArrangement::getClip
     return entries;
 }
 
+std::optional<StandaloneArrangement::ClipMenuEntry> StandaloneArrangement::adjacentClipOnActiveTrack(bool forwards) const
+{
+    const int track = getActiveTrackId();
+    const auto entries = getClipMenuEntries();
+    const auto first = std::find_if(entries.begin(), entries.end(), [track](const auto& clip) {
+        return clip.key.trackId == track;
+    });
+    const auto last = std::find_if(first, entries.end(), [track](const auto& clip) {
+        return clip.key.trackId != track;
+    });
+    if (first == last)
+        return std::nullopt;
+    const auto current = std::find_if(first, last, [](const auto& clip) { return clip.isCurrent; });
+    if (current == last)
+        return forwards ? *first : *std::prev(last);
+    if (forwards && std::next(current) != last)
+        return *std::next(current);
+    if (!forwards && current != first)
+        return *std::prev(current);
+    return std::nullopt;
+}
+
 uint64_t StandaloneArrangement::nearestPlacementForSeek(int trackId, double timeSeconds) const
 {
     if (!isValidTrackId(trackId))
@@ -860,6 +882,21 @@ bool StandaloneArrangement::setPlacementGain(int trackId, uint64_t placementId, 
 
     tracks_[static_cast<size_t>(trackId)].placements[static_cast<size_t>(index)].gain = std::max(0.0f, gain);
     publishPlaybackSnapshotLocked();
+    return true;
+}
+
+bool StandaloneArrangement::setPlacementName(int trackId, uint64_t placementId, const juce::String& name)
+{
+    if (!isValidTrackId(trackId) || placementId == 0)
+        return false;
+    const juce::ScopedWriteLock lock(stateLock_);
+    const int index = findPlacementIndexUnlocked(trackId, placementId);
+    if (index < 0)
+        return false;
+    auto& placement = tracks_[static_cast<size_t>(trackId)].placements[static_cast<size_t>(index)];
+    if (placement.isRetired)
+        return false;
+    placement.name = name;
     return true;
 }
 

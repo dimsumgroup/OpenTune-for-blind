@@ -296,6 +296,24 @@ private:
     double newFadeOut_;
 };
 
+class RenamePlacementAction : public UndoAction {
+public:
+    RenamePlacementAction(OpenTuneAudioProcessor& processor, uint64_t trackIdentity,
+                          uint64_t placementId, juce::String oldName, juce::String newName);
+    void undo() override { apply(oldName_); }
+    void redo() override { apply(newName_); }
+    bool replayStructure(UndoReplayState& state, bool undo) const override;
+    juce::String getDescription() const override { return LOC_RAW("Rename clip"); }
+
+private:
+    void apply(const juce::String& name);
+    OpenTuneAudioProcessor& processor_;
+    uint64_t trackIdentity_;
+    uint64_t placementId_;
+    juce::String oldName_;
+    juce::String newName_;
+};
+
 // Fade undo: 恢复原始 fadeIn/fadeOut duration
 class FadeChangeAction : public UndoAction {
 public:

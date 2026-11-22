@@ -7384,9 +7384,9 @@ juce::String PianoRollComponent::describeKeyboardNote(const std::vector<Note>& n
                                 juce::String(timelineStart, 3), juce::String(timelineEnd, 3), juce::String(timelineEnd - timelineStart, 3));
     if (isOpenDyne()) {
         line << ", " << Loc::format(LOC_RAW("modulation {0}"), modulationPercentText(note))
-             << ", " << Loc::format(LOC_RAW("drift {0}"), driftPercentText(note))
-             << ", " << Loc::format(LOC_RAW("volume {0}"), volumeText(note));
+             << ", " << Loc::format(LOC_RAW("drift {0}"), driftPercentText(note));
     }
+    line << ", " << Loc::format(LOC_RAW("volume {0}"), volumeText(note));
     return line;
 }
 
@@ -7768,6 +7768,17 @@ void PianoRollComponent::useAccessibleNoteControl(NoteControl action, NoteParame
     if ((action == NoteControl::Next || action == NoteControl::Previous) && !prepareNotesForNavigation(true))
         return;
     toolHandler_->useNoteControl(action, parameter);
+}
+
+void PianoRollComponent::useAccessibleTimeHandleControl(TimeHandleControl action, double timelineCursor)
+{
+    if (!experimentalFeaturesEnabled_ || !toolHandler_)
+        return;
+#if JucePlugin_Build_Standalone
+    suspendPitchPreview();
+#endif
+    setCurrentTool(ToolId::TimeTool);
+    announceForAccessibility(toolHandler_->useTimeHandleControl(action, timelineCursor));
 }
 
 std::function<void(int)> PianoRollComponent::beginNoteAdjustment(NoteParameter parameter)

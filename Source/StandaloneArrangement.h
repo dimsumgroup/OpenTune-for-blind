@@ -209,6 +209,7 @@ public:
         bool isCurrent;
     };
     std::vector<ClipMenuEntry> getClipMenuEntries() const;
+    std::optional<ClipMenuEntry> adjacentClipOnActiveTrack(bool forwards) const;
     uint64_t nearestPlacementForSeek(int trackId, double timeSeconds) const;
     double getProjectEndSeconds() const;
 
@@ -243,6 +244,7 @@ public:
     PlacementMoveResult applyPlacementMoves(const std::vector<PlacementMove>& moves);
     bool setPlacementTimelineStartSeconds(int trackId, uint64_t placementId, double timelineStartSeconds);
     bool setPlacementGain(int trackId, uint64_t placementId, float gain);
+    bool setPlacementName(int trackId, uint64_t placementId, const juce::String& name);
     bool setPlacementTrim(int trackId, uint64_t placementId, double clipInSeconds, double durationSeconds);
     bool setPlacementFade(int trackId, uint64_t placementId, double fadeInDuration, double fadeOutDuration);
     // 一次写锁内完成 trim + timelineStart 更新，只发布一次快照

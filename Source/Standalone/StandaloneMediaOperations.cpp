@@ -251,7 +251,7 @@ bool sameExportPlanMix(const ExportPlan& lhs, const ExportPlan& rhs)
     return true;
 }
 
-void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& placement,
+bool renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& placement,
                            float trackGain,
                            double outputOriginSeconds,
                            juce::AudioBuffer<float>& output,
@@ -259,13 +259,13 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
 {
     constexpr double sampleRate = TimeCoordinate::kRenderSampleRate;
     if (!placement.contentKey.isValid() || placement.durationSeconds <= 0.0 || !placement.hasPlayableView())
-        return;
+        return false;
 
     const auto& geometry = placement.sampleGeometry;
     const std::int64_t outputOriginSample = PlaybackSampleGeometry::projectToSample(outputOriginSeconds * sampleRate);
     const auto overlap = PlaybackSampleGeometry::intersect(PlaybackSampleGeometry::hostPlaybackSpan(geometry),
         {outputOriginSample, outputOriginSample + outputLength});
-    if (overlap.empty()) return;
+    if (overlap.empty()) return false;
     const auto destinationStart = overlap.begin - outputOriginSample;
     const auto clipOffset = overlap.begin - geometry.playbackBeginSample;
     const int samplesToRender = static_cast<int>(overlap.end - overlap.begin);
@@ -275,7 +275,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
                                       samplesToRender, placement.outputAnchorSeconds + clipOffset / sampleRate);
     const int rendered = readExportPlaybackAudio(request, placementAudio, 0);
     if (rendered <= 0)
-        return;
+        return false;
 
     const float baseGain = trackGain * placement.gain;
     for (int sample = 0; sample < rendered; ++sample) {
@@ -288,6 +288,7 @@ void renderExportPlacement(const StandaloneArrangement::PlaybackPlacement& place
         for (int channel = 0; channel < output.getNumChannels(); ++channel)
             output.addSample(channel, static_cast<int>(destination), placementAudio.getSample(channel, sample) * gain);
     }
+    return true;
 }
 
 bool writeBufferToWav(const juce::AudioBuffer<float>& buffer, int outputRate,
@@ -476,6 +477,40 @@ bool stretchDraftWindow(std::vector<float>& samples, const TimeGridSnapshot& gri
 }
 
 } // namespace
+
+bool renderClipEdgeAudition(const StandaloneArrangement& arrangement, const ExportSourceLookup& readSource,
+                            int track, uint64_t placementId, bool atStart, juce::AudioBuffer<float>& audio)
+{
+    StandaloneArrangement::Placement target;
+    if (!arrangement.getPlacementById(track, placementId, target))
+        return false;
+
+    constexpr double radius = 0.75;
+    const double edge = atStart ? target.timelineStartSeconds : target.timelineEndSeconds();
+    const double begin = std::max(0.0, edge - radius);
+    const double end = edge + radius;
+    auto clips = trackExportClips(arrangement, track);
+    clips.erase(std::remove_if(clips.begin(), clips.end(), [begin, end](const auto& clip) {
+        const auto& p = clip.playback;
+        return p.timelineStartSeconds >= end || p.timelineStartSeconds + p.durationSeconds <= begin;
+    }), clips.end());
+    buildExportClips(readSource, clips);
+    if (std::none_of(clips.begin(), clips.end(), [placementId](const auto& clip) {
+        return clip.placementId == placementId && clip.playback.hasPlayableView();
+    }))
+        return false;
+
+    const int length = juce::roundToInt((end - begin) * TimeCoordinate::kRenderSampleRate);
+    audio.setSize(2, length);
+    audio.clear();
+    bool targetRendered = false;
+    for (const auto& clip : clips) {
+        const bool rendered = renderExportPlacement(clip.playback, clip.trackVolume, begin, audio, length);
+        if (clip.placementId == placementId)
+            targetRendered = rendered;
+    }
+    return targetRendered;
+}
 
 bool prepareDraftMix(const StandaloneArrangement& arrangement, const ExportSourceLookup& readSource,
                      uint64_t placementId, juce::Range<double> timeline, double sourceStart, double sourceEnd,

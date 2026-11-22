@@ -81,6 +81,22 @@ Command 加 Shift 加 R 讀出所選片段的軌號、片段編號、起點、�
 Command 加 G 可輸入工程時間。Command 加 Shift 加 X 在播放頭附近的音高分析格分割所選片段，並讀出實際分割時間。分割點兩邊各需超過 0.1 秒，並且片段已完成音高分析。已做時間伸縮的片段受原版分割功能限制。Command 加 Z 可撤銷分割。
 Command 加 Option 加 E 匯出所選軌道為 48 kHz WAV。Command 加 Shift 加 E 匯出 44.1 kHz WAV。兩者都從工程零秒開始。48 kHz 片段和總混音亦可從 File、Export Audio、48 kHz 選取。
 
+## 用 VoiceOver 導覽及編輯片段
+
+在獨立版按 Command 加左或右方括號，在目前軌道按時間次序選上一個或下一個片段。程式會讀出軌號、名稱、起點和長度，播放頭移到片段起點。在編曲介面按 Command 加 L 可開啟該片段的 Notes。如果已在 Notes，音符焦點會跟着切換。片段快捷鍵和對應選單項目位於 File → Clip navigation and editing。
+
+按 Command 加 Shift 加 F 搜尋全工程的片段。可輸入部分名稱或工程時間，例如 1:20，以查找覆蓋該時間的片段。留空顯示所有片段，按軌道及時間排序。按 Tab 到結果選單，用方向鍵選擇，然後確認。按 Command 加 Option 加 R 可改名，例如「主歌」或「副歌」。改名可用 Command 加 Z 撤銷，儲存工程便會記住名稱。
+
+按 Command 加 Option 加 U 或 O，分別把目前片段的起點提前或推後 10 毫秒。加按 Shift 則調整終點。每次報出新的片段範圍，可用 Command 加 Z 撤銷。當音源已到盡頭或片段長度已達下限，程式會提示。
+
+按 Command 加 Shift 加 U 或 O，試聽片段起點或終點。程式播放邊界前後各最多 0.75 秒，包含同一軌上接着的片段和空白。搬動邊界後可立即重聽。試聽用現有的單聲道預聽通道，聽完可按空白鍵回到工程播放。
+
+## 從選單使用 Tune 和 Dyne 的音符工具
+
+開啟 Notes 並選一粒音。在 File → Adjust selected note 可讀出時間及參數、試聽、恢復原唱音高、分割合併音符、微調音量及開啟 EQ。Dyne 另有調變和漂移。讀音符資料時，兩種模式都會讀出音量。File 選單亦可執行 Tune 的自動校正或 Dyne 的音高吸附。EQ 打開後可用 Tab 巡覽已有名稱的控制項。
+
+如已開啟實驗性功能，可從 File 的時間工具子選單選上一個／下一個控制點、讀取位置、在播放頭插點、逐次移動 10 毫秒或移除控制點。這些操作使用原有時間伸縮和撤銷機制，每次編輯一個控制點。
+
 ## Verification
 
 The user reported that playback and tuning focus following appeared to work, and that holding L audibly raised the pitch. Cloud checks passed for `StandaloneClipNavigationTests`, `AccessibleNoteControlTests` and `HeldVocalPreviewTests` during development, plus syntax checks for changed standalone UI files. The track mix update was checked for packaging and shortcut mapping. Actual macOS VoiceOver focus and speech for the track mix menu and panel still need a Mac check. Native macOS and Logic integration were not built or run in the Linux workspace.
@@ -102,6 +118,10 @@ Draft-local edits are stored as changed points per stroke. Undo restores the poi
 The standalone editor keeps one suspended curve or tail draft in memory, including its local history. Resume via Command + Shift + D reselects the placement and note and verifies the audio identity, revisions and trim before restoring the cursor. Space in an active draft auditions up to four seconds from that cursor through the arrangement mix. The audition worker substitutes the uncommitted vocal, applies placement fades and track mix, and time-stretches the draft when needed. The project transport stays separate from the audition position.
 
 Linux checks exercised stale draft identity and revisions, restored stroke history, stereo backing at a nonzero cursor, solo, isolation of the draft from the committed vocal, and pitch-preserving timing on a warped vocal. A worker check covered device-rate conversion, stop before and during playback, and replay after completion. Native macOS VoiceOver focus after app or track switches remains to be verified.
+
+The latest keyboard paths cover chronological clip selection, renaming, trimming and listening around either boundary. The finder uses an editable search field and a standard JUCE result combo box. The audio test checks the boundary with a preceding clip, corrected vocal, silence and an unrelated accompaniment track. The time-handle test covers inserting into a trimmed clip, moving by 10 ms, navigation and deletion. Trim and time-handle edits reuse the pointer planners.
+
+The tool review found remaining pointer workflows for OpenTune's free placement of a new note or independent anchor segment, range erasure outside a note draft and group manipulation of time handles. Note-local point editing is available through the pitch-curve draft. The new EQ entry reuses the existing keyboard popup. Native VoiceOver traversal and editing inside the popup and the new dialogs need verification.
 
 ## Next task
 

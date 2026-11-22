@@ -234,6 +234,7 @@ public:
     void setExperimentalFeaturesEnabled(bool enabled);
     ToolId getCurrentTool() const { return currentTool_; }
     void useAccessibleNoteControl(NoteControl action, NoteParameter parameter);
+    void useAccessibleTimeHandleControl(TimeHandleControl action, double timelineCursor);
     std::function<void(int)> beginNoteAdjustment(NoteParameter parameter);
     PianoRollToolHandler* getToolHandler() const { return toolHandler_.get(); }
     void setShowWaveform(bool shouldShow);

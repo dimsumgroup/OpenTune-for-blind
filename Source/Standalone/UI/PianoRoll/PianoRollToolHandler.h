@@ -280,6 +280,7 @@ public:
 
     void setTool(ToolId tool);
     void useNoteControl(NoteControl action, NoteParameter parameter, int steps = 1);
+    juce::String useTimeHandleControl(TimeHandleControl action, double timelineCursor);
     void selectAccessibleNote(int index);
     void setPitchGridMode(PitchGridMode mode) { pitchGridMode_ = mode; }
     void mouseMove(const juce::MouseEvent& e);

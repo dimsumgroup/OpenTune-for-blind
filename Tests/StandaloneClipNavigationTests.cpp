@@ -40,6 +40,15 @@ int main()
         if (keys::findShortcutForBinding(defaults, {key.getKeyCode(), key.getModifiers()}, scopes) != keys::ShortcutId::Count)
             return 16;
     }
+    for (int id = previousClip; id <= auditionClipEnd; ++id) {
+        const auto key = shortcut(id);
+        if (!key.isValid()
+            || keys::findShortcutForBinding(defaults, {key.getKeyCode(), key.getModifiers()}, scopes) != keys::ShortcutId::Count)
+            return 17;
+        for (int other = openNotes; other < id; ++other)
+            if (key == shortcut(other))
+                return 18;
+    }
     using namespace OpenTune::TimelineNavigation;
     if (parseTime(" 1:20.5 ") != 80.5 || parseTime("80.5") != 80.5
         || parseTime("0") != 0.0 || parseTime(formatTime(3599.99)) != 3599.99
@@ -85,9 +94,22 @@ int main()
         return 3;
 
     const auto vocalKey = entries[1].key;
+    const auto next = arrangement.adjacentClipOnActiveTrack(true);
+    if (!next || next->key.placementId != secondPhrase.placementId || arrangement.adjacentClipOnActiveTrack(false)
+        || !arrangement.selectPlacement(vocalTrack, secondPhrase.placementId)
+        || arrangement.adjacentClipOnActiveTrack(true))
+        return 19;
+    const auto previous = arrangement.adjacentClipOnActiveTrack(false);
+    if (!previous || previous->key.placementId != vocal.placementId
+        || !arrangement.setPlacementName(vocalTrack, secondPhrase.placementId, "Chorus")
+        || arrangement.getClipMenuEntries()[2].name != "Chorus")
+        return 20;
     if (arrangement.findTrackIndexByIdentity(vocalKey.trackIdentity) != vocalTrack
         || !arrangement.retirePlacement(vocalTrack, vocal.placementId))
         return 4;
+    if (arrangement.setPlacementName(vocalTrack, vocal.placementId, "Retired")
+        || arrangement.adjacentClipOnActiveTrack(false))
+        return 21;
     if (arrangement.nearestPlacementForSeek(vocalTrack, 0.0) != secondPhrase.placementId)
         return 15;
     entries = arrangement.getClipMenuEntries();
@@ -105,5 +127,5 @@ int main()
         || entries.front().key.placementId != vocalKey.placementId)
         return 8;
 
-    std::cout << "Keyboard shortcuts and clip navigation on empty, hidden, ordered, selected, retired and shifted tracks passed.\n";
+    std::cout << "Clip shortcuts, chronological navigation, rename, retirement and track moves passed.\n";
 }

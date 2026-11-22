@@ -473,6 +473,27 @@ bool TrimPlacementAction::replayStructure(UndoReplayState& state, bool undo) con
     return hasPlacementState(state, trackIdentity_, placementId_, true);
 }
 
+RenamePlacementAction::RenamePlacementAction(OpenTuneAudioProcessor& processor, uint64_t trackIdentity,
+                                             uint64_t placementId, juce::String oldName, juce::String newName)
+    : processor_(processor), trackIdentity_(trackIdentity), placementId_(placementId),
+      oldName_(std::move(oldName)), newName_(std::move(newName))
+{
+}
+
+void RenamePlacementAction::apply(const juce::String& name)
+{
+    auto* arrangement = processor_.getStandaloneArrangement();
+    const int track = resolveTrack(*arrangement, trackIdentity_);
+    const bool changed = arrangement->setPlacementName(track, placementId_, name);
+    jassertquiet(changed);
+}
+
+bool RenamePlacementAction::replayStructure(UndoReplayState& state, bool undo) const
+{
+    juce::ignoreUnused(undo);
+    return hasPlacementState(state, trackIdentity_, placementId_, true);
+}
+
 // ============================================================================
 // FadeChangeAction
 // ============================================================================
