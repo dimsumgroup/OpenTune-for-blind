@@ -40,6 +40,7 @@
 #include "StandaloneAudioDeviceSync.h"
 #include "StandaloneApp.h"
 #include "KeyboardTuningCommands.h"
+#include "KeyboardPitchRange.h"
 #include "TimelineNavigation.h"
 #include "Utils/TimeCoordinate.h"
 #include "Content/StandaloneClipContent.h"
@@ -1216,6 +1217,8 @@ void OpenTuneAudioProcessorEditor::finishProjectOpen()
 {
     pianoRoll_.finishPitchPreview(false);
     pianoRoll_.suspendedDraft_.reset();
+    rememberedNotes_.clear();
+    editingPlacementId_ = 0;
     syncRecentProjectsToMenu();
     updateTitleWithProjectPath();
     refreshAllUIFromProject();
@@ -2380,10 +2383,15 @@ void OpenTuneAudioProcessorEditor::syncActiveContentFromProcessor(int trackId,
         snap ? snap->audioBuffer : nullptr;
     auto curve = snap ? snap->pitchCurve : nullptr;
     const bool contentChanged = contentKey != pianoRoll_.editedContentKey();
+    const auto placementId = hasPlacement ? placement.placementId : 0;
+    const bool placementChanged = editingPlacementId_ != placementId;
+    if (placementChanged && appPreferences_.getAccessibilityModeEnabled())
+        rememberNotePosition();
     const bool projectionChanged = pianoRoll_.setEditedContentAndProjection(
         contentKey, curve, contentBuffer, sr,
         hasPlacement ? makePianoRollProjection(placement, processorRef_)
-                     : ContentTimelineProjection{});
+                     : ContentTimelineProjection{}, placementChanged);
+    editingPlacementId_ = placementId;
 
     if (trackId >= 0 && trackId < OpenTuneAudioProcessor::MAX_TRACKS)
         pianoRoll_.setTrackDisplayColour(getStandaloneTrackColour(processorRef_, trackId));
@@ -2391,6 +2399,8 @@ void OpenTuneAudioProcessorEditor::syncActiveContentFromProcessor(int trackId,
     pianoRoll_.onNotesRevisionChanged();
     pianoRoll_.onTimeGridRevisionChanged();
     pianoRoll_.onPitchRevisionChanged();
+    if (placementChanged && appPreferences_.getAccessibilityModeEnabled())
+        restoreNotePosition();
 
     if (hasPlacement
         && (contentChanged || projectionChanged || pianoRoll_.hasPendingInitialF0View()))
@@ -2414,6 +2424,21 @@ void OpenTuneAudioProcessorEditor::syncActiveContentFromProcessor(int trackId,
         parameterPanel_.setPitchShiftIndicator(pitchShift.semitone, pitchShift.cents);
         lastPitchShiftIndicatorSettings_ = pitchShift;
     }
+}
+
+void OpenTuneAudioProcessorEditor::rememberNotePosition()
+{
+    if (editingPlacementId_ == 0) return;
+    if (auto saved = pianoRoll_.rememberNotePosition())
+        rememberedNotes_.insert_or_assign(editingPlacementId_, std::move(*saved));
+    else
+        rememberedNotes_.erase(editingPlacementId_);
+}
+
+std::optional<double> OpenTuneAudioProcessorEditor::restoreNotePosition()
+{
+    const auto found = rememberedNotes_.find(editingPlacementId_);
+    return found == rememberedNotes_.end() ? std::nullopt : pianoRoll_.restoreNotePosition(found->second);
 }
 
 void OpenTuneAudioProcessorEditor::syncActiveSelectionFromProcessor()
@@ -3881,11 +3906,124 @@ void OpenTuneAudioProcessorEditor::showGoToTimeDialog()
     field->onEscapeKey = [dialog] { dialog->exitModalState(0); };
     const auto safeEditor = juce::Component::SafePointer<OpenTuneAudioProcessorEditor>(this);
     dialog->enterModalState(true, juce::ModalCallbackFunction::create([dialog, safeEditor](int result) {
-        if (result == 1 && safeEditor != nullptr && !safeEditor->projectOperationBusy_) {
+        if (safeEditor != nullptr && !safeEditor->projectOperationBusy_) {
+            safeEditor->restoreKeyboardEditingFocus();
+            if (result != 1) return;
             if (const auto time = TimelineNavigation::parseTime(dialog->getTextEditorContents("time")))
                 safeEditor->jumpForKeyboard(*time);
         }
     }), true);
+    field->grabKeyboardFocus();
+    field->selectAll();
+}
+
+void OpenTuneAudioProcessorEditor::restoreKeyboardEditingFocus()
+{
+    auto& target = isWorkspaceView_ ? static_cast<juce::Component&>(arrangementView_)
+                                    : static_cast<juce::Component&>(pianoRoll_);
+    if (!target.isShowing()) return;
+    target.grabKeyboardFocus();
+    if (appPreferences_.getAccessibilityModeEnabled())
+        if (auto* handler = target.getAccessibilityHandler())
+            handler->grabFocus();
+}
+
+void OpenTuneAudioProcessorEditor::showKeyboardPitchEdit(KeyboardPitchEdit edit)
+{
+    if ((isWorkspaceView_ || !pianoRoll_.editedContentKey().isValid()) && !openNotesForKeyboard(false))
+        return;
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int track = arrangement->getActiveTrackId();
+    const auto trackIdentity = arrangement->getTrackIdentity(track);
+    StandaloneArrangement::Placement clip;
+    if (!arrangement->getPlacementById(track, arrangement->getSelectedPlacementId(track), clip))
+        return;
+    const auto snapshot = processorRef_.getContentSnapshot(clip.contentKey);
+    if (!snapshot || !snapshot->hasUsableOriginalF0()) {
+        a11y::announce(*this, pianoRoll_.describeEditingNote());
+        return;
+    }
+    const bool dyne = pianoRoll_.isOpenDyne();
+    const bool anchors = edit == KeyboardPitchEdit::AnchorLine;
+    const bool single = edit == KeyboardPitchEdit::SingleAnchor;
+    const bool hasPitch = edit != KeyboardPitchEdit::ClearCorrection;
+    const double clipEnd = clip.timelineEndSeconds();
+    double start = processorRef_.getPosition();
+    if (start < clip.timelineStartSeconds || start >= clipEnd)
+        start = clip.timelineStartSeconds;
+    auto* dialog = new juce::AlertWindow(LOC_RAW(KeyboardTuningCommands::keyboardPitchEditName(edit)),
+        LOC_RAW("Use project time in seconds or minutes:seconds."),
+        juce::MessageBoxIconType::NoIcon, this);
+    const auto addField = [dialog](const juce::String& id, const juce::String& value, const juce::String& label) {
+        dialog->addTextEditor(id, value, label);
+        auto* field = dialog->getTextEditor(id);
+        field->setTitle(label);
+        field->onEscapeKey = [dialog] { dialog->exitModalState(0); };
+    };
+    addField("start", juce::String(start, 6), single ? LOC_RAW("Anchor time") : LOC_RAW("Range start"));
+    if (!single)
+        addField("end", juce::String(std::min(clipEnd, start + 0.25), 6), LOC_RAW("Range end"));
+    if (hasPitch)
+        addField("pitch", "A4", LOC_RAW("Pitch or first anchor pitch, for example A4"));
+    if (anchors)
+        addField("lastPitch", "A4", LOC_RAW("Last anchor pitch"));
+    dialog->addButton(LOC(kOK), 1, juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton(LOC(kCancel), 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    if (edit != KeyboardPitchEdit::AddNote)
+        dialog->addButton(LOC_RAW("Listen before applying"), 2);
+
+    const auto editor = juce::Component::SafePointer<OpenTuneAudioProcessorEditor>(this);
+    const auto run = [editor, dialog, edit, hasPitch, anchors, single, trackIdentity, clip, snapshot, dyne](bool preview) {
+        if (editor == nullptr || editor->projectOperationBusy_)
+            return false;
+        const auto fail = [&](const juce::String& message) {
+            a11y::announce(*dialog, message);
+            return false;
+        };
+        const auto first = TimelineNavigation::parseTime(dialog->getTextEditorContents("start"));
+        const auto last = single ? first : TimelineNavigation::parseTime(dialog->getTextEditorContents("end"));
+        if (!first || !last)
+            return fail(LOC_RAW("Enter valid start and end times"));
+        const auto pitch = hasPitch ? parseKeyboardPitch(dialog->getTextEditorContents("pitch")) : std::optional<float>{0.0f};
+        const auto lastPitch = anchors ? parseKeyboardPitch(dialog->getTextEditorContents("lastPitch")) : pitch;
+        if (!pitch || !lastPitch)
+            return fail(LOC_RAW("Enter a pitch such as A4 or MIDI number 69"));
+        const auto* arrangement = editor->processorRef_.getStandaloneArrangement();
+        const int currentTrack = arrangement->getActiveTrackId();
+        StandaloneArrangement::Placement current;
+        const auto snap = editor->processorRef_.getContentSnapshot(clip.contentKey);
+        if (arrangement->getTrackIdentity(currentTrack) != trackIdentity
+            || arrangement->getSelectedPlacementId(currentTrack) != clip.placementId
+            || !arrangement->getPlacementById(currentTrack, clip.placementId, current)
+            || current.contentKey != clip.contentKey || current.clipInSeconds != clip.clipInSeconds
+            || current.timelineStartSeconds != clip.timelineStartSeconds || current.durationSeconds != clip.durationSeconds
+            || !snap || snap->audioBuffer != snapshot->audioBuffer || snap->notesRevision != snapshot->notesRevision
+            || snap->pitchRevision != snapshot->pitchRevision || snap->timeGridRevision != snapshot->timeGridRevision
+            || editor->pianoRoll_.isOpenDyne() != dyne)
+            return fail(LOC_RAW("The vocal clip has changed. Reopen this dialog."));
+        const auto feedback = editor->pianoRoll_.editPitchByTime(edit, *first, *last, *pitch, *lastPitch, preview);
+        return feedback.isEmpty() || fail(feedback);
+    };
+    const auto apply = [dialog, run] {
+        if (run(false)) dialog->exitModalState(1);
+    };
+    dialog->getButton(0)->onClick = apply;
+    for (const char* fieldName : {"start", "end", "pitch", "lastPitch"})
+        if (auto* field = dialog->getTextEditor(fieldName))
+            field->onReturnKey = apply;
+    if (edit != KeyboardPitchEdit::AddNote)
+        dialog->getButton(2)->onClick = [run] { run(true); };
+    dialog->enterModalState(true, juce::ModalCallbackFunction::create([editor, edit](int result) {
+        if (editor == nullptr) return;
+        editor->processorRef_.stopNotePitchAudition();
+        editor->restoreKeyboardEditingFocus();
+        if (result != 1) return;
+        const char* message = edit == KeyboardPitchEdit::AddNote ? "Note added"
+            : edit != KeyboardPitchEdit::ClearCorrection ? "Pitch anchors applied"
+                                                   : "Pitch correction removed from the selected range";
+        a11y::announce(*editor, LOC_RAW(message));
+    }), true);
+    auto* field = dialog->getTextEditor("start");
     field->grabKeyboardFocus();
     field->selectAll();
 }
@@ -4499,7 +4637,7 @@ void OpenTuneAudioProcessorEditor::getAllCommands(juce::Array<juce::CommandID>& 
     ids.add(openNotes, importVocal, playPause, nextNote, previousNote, compareNote);
     ids.add(exportTrack48, returnToDraft, draftMix);
     ids.add(trackpadPitch, exportAlignedTrack, drawCurve, editTail, readClipRange, splitSelectedClip);
-    for (int id = previousClip; id <= removeTimeHandle; ++id)
+    for (int id = previousClip; id <= addSingleAnchorByTime; ++id)
         ids.add(id);
     for (size_t i = 0; i < noteAdjustments.size(); ++i)
         ids.add(firstNoteAdjustment + static_cast<int>(i));
@@ -4514,7 +4652,7 @@ void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::Appl
     using namespace KeyboardTuningCommands;
     const auto* adjustment = adjustmentForCommand(id);
     const auto* note = noteCommand(id);
-    const bool timeHandle = id >= previousTimeHandle && id <= removeTimeHandle;
+    const bool timeHandle = id >= previousTimeHandle && id <= extendNextTimeHandle;
     if (adjustment)
         info.shortName = LOC_RAW(adjustment->name);
     else if (note)
@@ -4523,6 +4661,10 @@ void OpenTuneAudioProcessorEditor::getCommandInfo(juce::CommandID id, juce::Appl
         info.shortName = LOC_RAW("Open selected note EQ");
     else if (id == autoCorrect)
         info.shortName = pianoRoll_.isOpenDyne() ? LOC_RAW("Pitch snap") : LOC(kTooltipAutoTune);
+    else if (id == readEditingContext)
+        info.shortName = LOC_RAW("Read current editing position");
+    else if (id >= addNoteByTime && id <= addSingleAnchorByTime)
+        info.shortName = LOC_RAW(keyboardPitchEditName(static_cast<KeyboardPitchEdit>(id - addNoteByTime)));
     else if (timeHandle)
         info.shortName = LOC_RAW(timeHandleCommandNames[static_cast<size_t>(id - previousTimeHandle)]);
     else if (const auto* label = clipCommandName(id))
@@ -4609,7 +4751,11 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
         performClipCommand(id);
     else if (id == openNotes)
         openNotesForKeyboard(true);
-    else if (id == autoCorrect || (id >= previousTimeHandle && id <= removeTimeHandle)) {
+    else if (id == readEditingContext)
+        announceEditingContext();
+    else if (id >= addNoteByTime && id <= addSingleAnchorByTime)
+        showKeyboardPitchEdit(static_cast<KeyboardPitchEdit>(id - addNoteByTime));
+    else if (id == autoCorrect || (id >= previousTimeHandle && id <= extendNextTimeHandle)) {
         if (id != autoCorrect && !appliedExperimentalFeaturesEnabled_)
             return false;
         if ((isWorkspaceView_ || !pianoRoll_.editedContentKey().isValid()) && !openNotesForKeyboard(false))
@@ -4793,10 +4939,8 @@ void OpenTuneAudioProcessorEditor::showClipFinder()
         const int index = results->getSelectedId() - 1;
         if (result == 1 && juce::isPositiveAndBelow(index, static_cast<int>(entries.size())))
             editor->selectClipForKeyboard(entries[static_cast<size_t>(index)]);
-        else if (editor->isWorkspaceView_)
-            editor->arrangementView_.grabKeyboardFocus();
         else
-            editor->pianoRoll_.grabKeyboardFocus();
+            editor->restoreKeyboardEditingFocus();
     }), true);
     field->grabKeyboardFocus();
 }
@@ -4823,10 +4967,7 @@ void OpenTuneAudioProcessorEditor::showRenameClipDialog(StandaloneArrangement::P
     dialog->enterModalState(true, juce::ModalCallbackFunction::create([editor, dialog, key](int result) {
         if (editor == nullptr || editor->projectOperationBusy_)
             return;
-        if (editor->isWorkspaceView_)
-            editor->arrangementView_.grabKeyboardFocus();
-        else
-            editor->pianoRoll_.grabKeyboardFocus();
+        editor->restoreKeyboardEditingFocus();
         if (result != 1)
             return;
 
@@ -4940,6 +5081,29 @@ void OpenTuneAudioProcessorEditor::enableKeyboardTuning()
     }
 }
 
+void OpenTuneAudioProcessorEditor::announceEditingContext()
+{
+    const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const int track = arrangement->getActiveTrackId();
+    auto message = Loc::format(LOC(kTrackTarget), juce::String(track + 1));
+    StandaloneArrangement::Placement clip;
+    if (arrangement->getPlacementById(track, arrangement->getSelectedPlacementId(track), clip)) {
+        message << ", " << LOC(kClip);
+        if (clip.name.isNotEmpty()) message << " " << clip.name;
+        message << ", " << pianoRoll_.describeEditingNote();
+    } else {
+        message << ", " << LOC(kNoAudioClipSelected);
+    }
+    message << ", " << Loc::format(LOC_RAW("Playhead {0}"), TimelineNavigation::formatTime(processorRef_.getPosition()));
+    if (pianoRoll_.currentDraft())
+        message << ", " << LOC_RAW("Editing a vocal draft");
+    else if (pianoRoll_.suspendedDraft_)
+        message << ", " << LOC_RAW("Vocal draft paused. Command Shift D to resume");
+    else
+        message << ", " << LOC_RAW("No vocal draft");
+    a11y::announce(*this, message);
+}
+
 bool OpenTuneAudioProcessorEditor::openNotesForKeyboard(bool announceClip)
 {
     enableKeyboardTuning();
@@ -4985,15 +5149,23 @@ void OpenTuneAudioProcessorEditor::selectKeyboardTrack(int track)
     if (track >= trackPanel_.getVisibleTrackCount())
         trackPanel_.setVisibleTrackCount(track + 1);
     const auto* arrangement = processorRef_.getStandaloneArrangement();
+    const bool changingTrack = track != arrangement->getActiveTrackId();
     auto clip = arrangement->getSelectedPlacementId(track);
     if (clip == 0)
         clip = arrangement->getPlacementId(track, 0);
-    if (clip != 0)
+    if (clip != 0) {
         arrangementView_.selectSinglePlacement(track, clip);
-    else {
+        if (changingTrack && appPreferences_.getAccessibilityModeEnabled() && !processorRef_.isPlaying()) {
+            if (const auto time = restoreNotePosition()) {
+                processorRef_.setPosition(*time);
+                pianoRoll_.setKeyboardPlaybackAnchor(*time);
+            }
+        }
+    } else {
         setWorkspaceFromCommand(true);
         applyPlacementSelectionContext(track, 0);
     }
+    restoreKeyboardEditingFocus();
     menuBar_.menuItemsChanged();
     a11y::announce(*this, describeTrack(track));
 }

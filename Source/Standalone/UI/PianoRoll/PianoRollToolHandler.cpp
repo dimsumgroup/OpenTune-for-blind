@@ -3506,8 +3506,6 @@ void PianoRollToolHandler::handleDrawCurveUp(const juce::MouseEvent& e)
 void PianoRollToolHandler::handleDrawNoteUp(const juce::MouseEvent& e)
 // 绘制音符工具鼠标释放处理：完成音符绘制，分割重叠音符，应用最小时间
 {
-    const auto beforeNotes = std::vector<Note>(committedNotes(ctx_));
-
     if (ctx_.getDrawNoteToolPendingDrag()) {
         // Capture stale preview bounds before clearing state
         juce::Rectangle<int> staleBounds;
@@ -3556,19 +3554,26 @@ void PianoRollToolHandler::handleDrawNoteUp(const juce::MouseEvent& e)
         ctx_.getVibratoDepth(),
         ctx_.getVibratoRate()
     };
+    commitNewNote(input);
+}
+
+bool PianoRollToolHandler::commitNewNote(const DrawNoteEditInput& input)
+{
+    const auto beforeNotes = std::vector<Note>(committedNotes(ctx_));
     const auto before = beginParameterTargetChange();
     const auto result = ctx_.commitDrawNote(
         input, ctx_.getNotesRevision(), LOC_RAW("Draw note"));
 
     int selectedNoteIndex = -1;
     if (result.status == DrawNoteCommitStatus::Applied && result.contentSnapshot != nullptr) {
-        const double midTime = (startTime + endTime) / 2.0;
+        const double midTime = (input.startSeconds + input.endSeconds) / 2.0;
         selectedNoteIndex = findNoteIndexAt(
             result.contentSnapshot->notes, midTime, result.insertedNote.getAdjustedPitch(), 1.0f);
     }
     ctx_.applyDrawNoteResult(result, beforeNotes, selectedNoteIndex);
     if (result.status == DrawNoteCommitStatus::Applied)
         finishParameterTargetChange(before, true);
+    return result.status == DrawNoteCommitStatus::Applied;
 }
 
 void PianoRollToolHandler::showToolContextMenu(const juce::MouseEvent& e)
@@ -4164,9 +4169,13 @@ juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action
         return LOC_RAW("No editable time grid");
 
     auto& selection = ctx_.getState().timeTool;
-    const auto describe = [&projection](const TimeHandle& handle) {
-        return Loc::format(LOC_RAW("Time handle at {0} seconds"),
+    const auto describe = [&projection, &selection](const TimeHandle& handle) {
+        auto description = Loc::format(LOC_RAW("Time handle at {0} seconds"),
                            juce::String(projection.projectContentTimeToTimeline(handle.output_seconds), 2));
+        if (!selection.additionalSelectedIds.empty())
+            description << ", " << Loc::format(LOC_RAW("{0} time handles selected"),
+                juce::String(static_cast<int>(selection.additionalSelectedIds.size()) + 1));
+        return description;
     };
     const auto& handles = grid->handles();
     if (action == Action::Insert) {
@@ -4190,9 +4199,10 @@ juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action
     const auto current = std::find_if(handles.begin(), handles.end(), [&](const auto& handle) {
         return handle.id == selection.selectedHandleId && visible(handle);
     });
-    if (action == Action::Previous || action == Action::Next) {
+    const bool extend = action == Action::ExtendPrevious || action == Action::ExtendNext;
+    if (extend || action == Action::Previous || action == Action::Next) {
         const TimeHandle* target = nullptr;
-        if (action == Action::Next) {
+        if (action == Action::Next || action == Action::ExtendNext) {
             const auto next = std::find_if(current == handles.end() ? handles.begin() : std::next(current),
                                            handles.end(), visible);
             if (next != handles.end())
@@ -4204,8 +4214,14 @@ juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action
         }
         if (!target)
             return LOC_RAW("No time handle in that direction");
+        auto& others = selection.additionalSelectedIds;
+        if (extend && current != handles.end()) {
+            others.erase(std::remove(others.begin(), others.end(), target->id), others.end());
+            others.push_back(current->id);
+        } else {
+            others.clear();
+        }
         selection.selectedHandleId = target->id;
-        selection.additionalSelectedIds.clear();
         if (ctx_.repaintTimeGridHandles)
             ctx_.repaintTimeGridHandles();
         return describe(*target);
@@ -4215,21 +4231,22 @@ juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action
     if (action == Action::Read)
         return describe(*current);
     if (action == Action::Remove) {
+        if (!selection.additionalSelectedIds.empty())
+            return LOC_RAW("Select one time handle to remove it");
         return handleTimeToolDeleteSelected() ? LOC_RAW("Time handle removed") : LOC_RAW("Cannot remove time handle");
     }
 
-    const double timeline = projection.projectContentTimeToTimeline(current->output_seconds)
-        + (action == Action::Earlier ? -0.01 : 0.01);
-    if (timeline <= projection.timelineStartSeconds || timeline >= projection.timelineEndSeconds())
-        return LOC_RAW("Time handle boundary reached");
-    bool rejected = false;
-    const auto moved = planTimeGridDrag(grid, current->id, current->output_seconds,
-        projection.projectTimelineTimeToContent(timeline), current->id, {}, false, rejected);
+    auto group = selection.additionalSelectedIds;
+    group.push_back(current->id);
+    const double delta = (action == Action::Earlier ? -0.01 : 0.01)
+        * projection.contentDurationSeconds / projection.timelineDurationSeconds;
+    const auto moved = planTimeGridGroupShift(grid, group, delta, projection.contentStartSeconds,
+                                              projection.contentStartSeconds + projection.contentDurationSeconds);
     if (moved == nullptr)
         return LOC_RAW("Time handle boundary reached");
     for (const auto& handle : moved->handles()) {
-        if (handle.id == current->id && handle.output_seconds != current->output_seconds
-            && ctx_.commitTimeGrid(moved, grid, LOC_RAW("Drag time handle")))
+        if (handle.id == current->id && ctx_.commitTimeGrid(moved, grid,
+                group.size() == 1 ? LOC_RAW("Drag time handle") : LOC_RAW("Move selected time handles")))
             return describe(handle);
     }
     return LOC_RAW("Time handle boundary reached");

@@ -35,6 +35,11 @@ int main()
     const auto defaults = keys::KeyShortcutSettings::getDefault();
     const auto scopes = keys::kStandaloneArrangementScope | keys::kPianoRollOpenTuneScope
                       | keys::kPianoRollOpenDyneScope | keys::kPluginEditorGeneralScope;
+    const auto contextKey = shortcut(readEditingContext);
+    if (!contextKey.isValid()
+        || keys::findShortcutForBinding(defaults, {contextKey.getKeyCode(), contextKey.getModifiers()}, scopes)
+            != keys::ShortcutId::Count)
+        return 22;
     for (int id = backFive; id <= readTrackMix; ++id) {
         const auto key = shortcut(id);
         if (keys::findShortcutForBinding(defaults, {key.getKeyCode(), key.getModifiers()}, scopes) != keys::ShortcutId::Count)

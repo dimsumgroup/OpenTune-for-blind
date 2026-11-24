@@ -14,7 +14,11 @@ struct ManualCorrectionOp
     std::vector<float> f0Data;
     PitchCorrectionSegment::Source source = PitchCorrectionSegment::Source::HandDraw;
     PitchCorrectionSegment::ParameterSnapshot parameterSnapshot;
+    bool clear = false;
 };
+
+// Removes the correction layer in the requested frames, retaining original F0.
+std::vector<ManualCorrectionOp> planClearPitchCorrection(const PitchCurveSnapshot&, F0FrameRange);
 
 struct ManualCorrectionStrokePoint
 {

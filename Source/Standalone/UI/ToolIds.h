@@ -32,7 +32,8 @@ enum class PitchGridMode : int {
 
 enum class NoteControl { Previous, Next, Details, Audition, Decrease, Increase, Split, Merge, OriginalPitch, Equalizer };
 enum class NoteParameter { PitchCent = 1, PitchTenCents, PitchSemitone, Modulation, Drift, Volume, StartTime, EndTime };
-enum class TimeHandleControl { Previous, Next, Read, Insert, Earlier, Later, Remove };
+enum class TimeHandleControl { Previous, Next, Read, Insert, Earlier, Later, Remove, ExtendPrevious, ExtendNext };
+enum class KeyboardPitchEdit { AddNote, AnchorLine, ClearCorrection, SingleAnchor };
 
 } // namespace OpenTune
 

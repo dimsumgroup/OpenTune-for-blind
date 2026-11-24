@@ -282,6 +282,7 @@ public:
     void useNoteControl(NoteControl action, NoteParameter parameter, int steps = 1);
     juce::String useTimeHandleControl(TimeHandleControl action, double timelineCursor);
     void selectAccessibleNote(int index);
+    bool commitNewNote(const DrawNoteEditInput& input);
     void setPitchGridMode(PitchGridMode mode) { pitchGridMode_ = mode; }
     void mouseMove(const juce::MouseEvent& e);
     void mouseDown(const juce::MouseEvent& e);

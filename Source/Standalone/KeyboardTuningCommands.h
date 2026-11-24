@@ -61,14 +61,27 @@ enum : juce::CommandID {
     noteDetails, noteAudition, noteResetPitch, noteSplit, noteMerge,
     noteLessModulation, noteMoreModulation, noteLessVolume, noteMoreVolume, noteEq, autoCorrect,
     previousTimeHandle, nextTimeHandle, readTimeHandle, addTimeHandle,
-    moveTimeHandleEarlier, moveTimeHandleLater, removeTimeHandle
+    moveTimeHandleEarlier, moveTimeHandleLater, removeTimeHandle, extendPreviousTimeHandle, extendNextTimeHandle,
+    readEditingContext, addNoteByTime, addAnchorLineByTime, clearCorrectionByTime, addSingleAnchorByTime
 };
 
-inline constexpr std::array<const char*, 7> timeHandleCommandNames {{
+inline constexpr std::array<const char*, 9> timeHandleCommandNames {{
     "Previous time handle", "Next time handle", "Read selected time handle",
     "Insert time handle at playhead", "Move time handle earlier by 10 ms",
-    "Move time handle later by 10 ms", "Remove selected time handle"
+    "Move time handle later by 10 ms", "Remove selected time handle",
+    "Extend selection to previous time handle", "Extend selection to next time handle"
 }};
+
+inline const char* keyboardPitchEditName(KeyboardPitchEdit edit)
+{
+    switch (edit) {
+        case KeyboardPitchEdit::AddNote: return "Add missed note by time...";
+        case KeyboardPitchEdit::AnchorLine: return "Draw pitch line between two anchors...";
+        case KeyboardPitchEdit::ClearCorrection: return "Restore pitch in a time range...";
+        case KeyboardPitchEdit::SingleAnchor: return "Set a single pitch anchor by time...";
+    }
+    return "";
+}
 
 inline const char* clipCommandName(juce::CommandID id)
 {
@@ -171,6 +184,7 @@ inline const char* trackMixName(juce::CommandID id)
 inline juce::KeyPress shortcut(juce::CommandID id)
 {
     const int cmd = juce::ModifierKeys::commandModifier;
+    if (id == readEditingContext) return {'T', cmd | juce::ModifierKeys::altModifier, 0};
     if (id == previousClip || id == nextClip) return {id == previousClip ? '[' : ']', cmd, 0};
     if (id == findClip) return {'F', cmd | juce::ModifierKeys::shiftModifier, 0};
     if (id == renameClip) return {'R', cmd | juce::ModifierKeys::altModifier, 0};

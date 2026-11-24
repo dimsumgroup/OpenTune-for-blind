@@ -112,6 +112,7 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::compareNote,
                                         LOC_RAW("Compare original and tuned note"));
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::playPause, LOC(kPlayPause));
+                    menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::readEditingContext);
                     juce::PopupMenu noteEditing;
                     noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::trackpadPitch);
                     noteEditing.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::drawCurve);
@@ -128,9 +129,13 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
                     for (int id = KeyboardTuningCommands::noteDetails; id <= KeyboardTuningCommands::noteEq; ++id)
                         noteEditing.addCommandItem(standaloneKeyboardCommands, id);
                     menu.addSubMenu(LOC_RAW("Adjust selected note"), noteEditing);
+                    juce::PopupMenu rangeEditing;
+                    for (int id = KeyboardTuningCommands::addNoteByTime; id <= KeyboardTuningCommands::addSingleAnchorByTime; ++id)
+                        rangeEditing.addCommandItem(standaloneKeyboardCommands, id);
+                    menu.addSubMenu(LOC_RAW("Edit pitch by time"), rangeEditing);
                     menu.addCommandItem(standaloneKeyboardCommands, KeyboardTuningCommands::autoCorrect);
                     juce::PopupMenu timeEditing;
-                    for (int id = KeyboardTuningCommands::previousTimeHandle; id <= KeyboardTuningCommands::removeTimeHandle; ++id)
+                    for (int id = KeyboardTuningCommands::previousTimeHandle; id <= KeyboardTuningCommands::extendNextTimeHandle; ++id)
                         timeEditing.addCommandItem(standaloneKeyboardCommands, id);
                     menu.addSubMenu(LOC(kToolTimeTool), timeEditing);
                     juce::PopupMenu clipEditing;

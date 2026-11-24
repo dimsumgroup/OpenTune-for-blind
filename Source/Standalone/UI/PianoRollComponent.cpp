@@ -1,6 +1,7 @@
 #include "PianoRollComponent.h"
 #if JucePlugin_Build_Standalone
 #include "../KeyboardTuningCommands.h"
+#include "../KeyboardPitchRange.h"
 #include "../StandaloneMediaOperations.h"
 #endif
 #include "PianoRollNoteEntry.h"
@@ -3823,6 +3824,12 @@ void PianoRollComponent::applyEditedContent(ContentKey contentKey,
         cancelPendingAudition();
         if (noteAudition_) noteAudition_->stop();
         phraseLoop_.reset();
+        if (activePlacementChanged && !contentChanged) {
+            interactionState_.noteSelection.clear();
+            interactionState_.frameSelection.clear();
+            interactionState_.timeTool.clear();
+            closeEqPopup();
+        }
     }
 #endif
     if (contentChanged) {
@@ -6226,7 +6233,7 @@ void PianoRollComponent::resumeDraft()
     const auto& curve = *snap->pitchCurve;
     processor_->setPosition(sourceTimeToTimelineTime(double(preview.curve->cursor) * curve.getHopSize() / curve.getSampleRate()));
     listenAtCurveCursor(true);
-    describeCurveCursor(false, LOC_RAW("Draft resumed"));
+    describeCurveCursor(LOC_RAW("Draft resumed"));
 }
 
 void PianoRollComponent::finishPitchPreview(bool commit)
@@ -6246,8 +6253,10 @@ void PianoRollComponent::finishPitchPreview(bool commit)
     const auto& indices = interactionState_.noteSelection.selectedIndices;
     const auto snap = readEditedSnapshot();
     if (indices.size() != 1 || indices.front() != held.index || !snap
-        || snap->notesRevision != held.notesRevision || snap->pitchRevision != held.pitchRevision)
+        || snap->notesRevision != held.notesRevision || snap->pitchRevision != held.pitchRevision) {
+        announceForAccessibility(LOC_RAW("Selection changed. Pitch adjustment was not applied"));
         return;
+    }
     if (held.curve) {
         const auto* arrangement = processor_->getStandaloneArrangement();
         StandaloneArrangement::Placement placement;
@@ -6264,6 +6273,11 @@ void PianoRollComponent::finishPitchPreview(bool commit)
     }
     toolHandler_->useNoteControl(held.cents > 0 ? NoteControl::Increase : NoteControl::Decrease,
                                  NoteParameter::PitchCent, std::abs(held.cents));
+    if (held.trackpad || std::abs(held.cents) > 1) {
+        const auto after = readEditedSnapshot();
+        if (after && after->notesRevision != held.notesRevision)
+            announceForAccessibility(LOC_RAW("Pitch adjustment applied"));
+    }
 }
 
 void PianoRollComponent::tickListeningControls()
@@ -6315,6 +6329,8 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
 {
     if (!accessibilityModeEnabled() || !processor_ || !toolHandler_ || pointerShortcutBinding_)
         return false;
+    if (key == KeyboardTuningCommands::shortcut(KeyboardTuningCommands::readEditingContext))
+        return false; // The editor reads context without ending the audition or draft.
     const int code = key.getKeyCode();
     if (pitchPreview_ && pitchPreview_->curve) {
         moveCurvePointer();
@@ -6355,7 +6371,7 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
             if (code == juce::KeyPress::backspaceKey || code == juce::KeyPress::deleteKey) {
                 if (draft.deletePoint()) {
                     listenAtCurveCursor(true);
-                    describeCurveCursor(false, LOC_RAW("Point deleted"));
+                    describeCurveCursor(LOC_RAW("Point deleted"));
                 } else {
                     announceForAccessibility(LOC_RAW("No drawn point here"));
                 }
@@ -6384,7 +6400,11 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
             if (code == 'A') { draft.adjust(0); return true; }
             if (code == 'I') { describeCurveCursor(); return true; }
             if (code == juce::KeyPress::returnKey) { finishPitchPreview(true); return true; }
-            if (code == juce::KeyPress::escapeKey) { finishPitchPreview(false); return true; }
+            if (code == juce::KeyPress::escapeKey) {
+                finishPitchPreview(false);
+                announceForAccessibility(LOC_RAW("Vocal draft discarded"));
+                return true;
+            }
         }
         suspendPitchPreview();
     }
@@ -6421,8 +6441,10 @@ bool PianoRollComponent::handleListeningShortcut(const juce::KeyPress& key)
         if (matchesShortcut(KeyShortcutConfig::ShortcutId::PlayPause, key))
             return false; // The shared play action commits the hold before playing the mix.
         finishPitchPreview(false);
-        if (code == juce::KeyPress::escapeKey)
+        if (code == juce::KeyPress::escapeKey) {
+            announceForAccessibility(LOC_RAW("Pitch adjustment cancelled"));
             return true;
+        }
     }
     if (!key.getModifiers().isAnyModifierKeyDown() && getCommittedNotes().empty()
         && (code == juce::KeyPress::rightKey || code == juce::KeyPress::leftKey)) {
@@ -6550,7 +6572,7 @@ void PianoRollComponent::startNoteCurve(bool tail)
     pitchPreview_->timeGridRevision = snap->timeGridRevision;
     pitchPreview_->lastPointer = juce::Desktop::getMousePosition();
     listenAtCurveCursor(true);
-    describeCurveCursor(true);
+    describeCurveCursor();
 }
 
 void PianoRollComponent::moveCurvePointer()
@@ -6586,7 +6608,7 @@ juce::String PianoRollComponent::curveDraftHelp() const
     return message + " " + LOC_RAW("Undo and redo apply to this draft. I reads the time and cents.");
 }
 
-void PianoRollComponent::describeCurveCursor(bool includeHelp, const juce::String& action)
+void PianoRollComponent::describeCurveCursor(const juce::String& action)
 {
     const auto& draft = *pitchPreview_->curve;
     const auto snap = readEditedSnapshot();
@@ -6597,9 +6619,6 @@ void PianoRollComponent::describeCurveCursor(bool includeHelp, const juce::Strin
                                         : LOC_RAW("Curve point at {0}, offset {1} cents");
     auto message = Loc::format(pattern, TimelineNavigation::formatTime(time), juce::String(draft.value()));
     if (action.isNotEmpty()) message = action + ". " + message;
-    if (includeHelp)
-        message << ". " << LOC_RAW("Left and right move in time. Up and down adjust pitch. I reads the point. Return applies. Escape cancels.")
-                << " " << LOC_RAW("Press P to hear the whole draft.") << " " << LOC_RAW("F1 reads draft shortcuts.");
     announceForAccessibility(message);
 }
 
@@ -6609,7 +6628,7 @@ bool PianoRollComponent::handleDraftHistory(bool undo)
     moveCurvePointer();
     if (pitchPreview_->curve->stepHistory(undo)) {
         listenAtCurveCursor(true);
-        describeCurveCursor(false, undo ? LOC_RAW("Draft edit undone") : LOC_RAW("Draft edit redone"));
+        describeCurveCursor(undo ? LOC_RAW("Draft edit undone") : LOC_RAW("Draft edit redone"));
     } else {
         announceForAccessibility(undo ? LOC_RAW("No draft edit to undo") : LOC_RAW("No draft edit to redo"));
     }
@@ -6746,6 +6765,160 @@ void PianoRollComponent::commitNoteCurve(const NoteCurveDraft& draft)
     lastKnownPitchRevision_ = result.contentSnapshot->pitchRevision;
     applyEditedContentCurve(result.contentSnapshot->pitchCurve);
     requestContentRedraw();
+    announceForAccessibility(LOC_RAW("Vocal draft applied"));
+}
+
+juce::String PianoRollComponent::describeEditingNote() const
+{
+    const auto snap = readEditedSnapshot();
+    if (!snap || snap->notes.empty())
+        return describeNoteAnalysis(snap.get());
+    const auto& selection = interactionState_.noteSelection.selectedIndices;
+    if (selection.size() > 1)
+        return Loc::format(LOC_RAW("Notes selected: {0}"), juce::String(static_cast<int>(selection.size())));
+    if (selection.empty() || snap->notesRevision != lastKnownNotesRevision_)
+        return LOC_RAW("No note selected");
+    return describeKeyboardNote(snap->notes, selection.front(), NoteDetail::Full);
+}
+
+std::optional<PianoRollComponent::RememberedNote> PianoRollComponent::rememberNotePosition() const
+{
+    const auto snap = readEditedSnapshot();
+    const auto projection = activeContentProjection();
+    const auto& selected = interactionState_.noteSelection.selectedIndices;
+    if (!snap || !snap->timeGrid || !projection.isValid() || selected.empty()
+        || lastKnownNotesRevision_ != snap->notesRevision
+        || !juce::isPositiveAndBelow(selected.front(), static_cast<int>(snap->notes.size())))
+        return {};
+    const PianoRollTimeMap map(projection, *snap->timeGrid, {});
+    const int index = selected.front();
+    const auto span = map.audibleNoteRange(snap->notes[static_cast<size_t>(index)]);
+    if (span.isEmpty())
+        return {};
+    const double time = explicitSeekAnchor_.value_or(span.getStart());
+    return RememberedNote{snap->audioBuffer, editedContentKey_, snap->notesRevision, index,
+        map.timelineToSource(juce::jlimit(projection.timelineStartSeconds, projection.timelineEndSeconds(), time))};
+}
+
+std::optional<double> PianoRollComponent::restoreNotePosition(const RememberedNote& saved)
+{
+    const auto snap = readEditedSnapshot();
+    const auto projection = activeContentProjection();
+    if (!toolHandler_ || !snap || !snap->audioBuffer || saved.audio.lock() != snap->audioBuffer
+        || saved.content != editedContentKey_ || !snap->timeGrid || !projection.isValid())
+        return {};
+    const PianoRollTimeMap map(projection, *snap->timeGrid, {});
+    const double time = juce::jlimit(projection.timelineStartSeconds, projection.timelineEndSeconds(),
+                                    map.sourceToTimeline(saved.sourceSeconds));
+    int index = saved.index;
+    if (snap->notesRevision != saved.notesRevision
+        || !juce::isPositiveAndBelow(index, static_cast<int>(snap->notes.size()))
+        || map.audibleNoteRange(snap->notes[static_cast<size_t>(index)]).isEmpty())
+        index = map.nearestPlayableNote(snap->notes, time, -1);
+    if (index < 0) return {};
+    const juce::ScopedValueSetter<bool> following(followingPlayhead_, true);
+    toolHandler_->selectAccessibleNote(index);
+    return time;
+}
+
+juce::String PianoRollComponent::editPitchByTime(KeyboardPitchEdit edit, double first, double last,
+                                                 float firstPitch, float lastPitch, bool preview)
+{
+    const auto snap = readEditedSnapshot();
+    if (!snap || !snap->timeGrid || !snap->hasUsableOriginalF0())
+        return describeNoteAnalysis(snap.get());
+    const PianoRollTimeMap map(activeContentProjection(), *snap->timeGrid, makeViewMapper());
+    const bool single = edit == KeyboardPitchEdit::SingleAnchor;
+    const auto range = keyboardPitchSourceRange(map, first, single ? map.projection.timelineEndSeconds() : last);
+    if (!range)
+        return LOC_RAW("Enter an increasing time range inside the selected clip");
+    const double start = range->getStart();
+    double end = range->getEnd();
+    if (edit == KeyboardPitchEdit::AddNote) {
+        if (range->getLength() < 0.02)
+            return LOC_RAW("A note must cover at least 20 milliseconds of source audio");
+        if (std::any_of(snap->notes.begin(), snap->notes.end(), [start, end](const Note& note) {
+                return note.startTime < end && note.endTime > start;
+            }))
+            return LOC_RAW("That range overlaps an existing note");
+        if (!toolHandler_ || !toolHandler_->commitNewNote(
+                {start, end, firstPitch, currentRetuneSpeed_, currentVibratoDepth_, currentVibratoRate_}))
+            return LOC_RAW("Pitch edit failed");
+        explicitSeekAnchor_.reset();
+        processor_->setPosition(first);
+        return {};
+    }
+
+    const auto& curve = *snap->pitchCurve;
+    const auto& original = curve.getOriginalF0();
+    const F0Timeline grid(curve.getHopSize(), curve.getSampleRate(), static_cast<int>(curve.size()));
+    const int firstFrame = grid.exclusiveFrameAt(start);
+    const int lastFrame = grid.exclusiveFrameAt(end);
+    const F0FrameRange frames{firstFrame, single ? std::min(firstFrame + 1, lastFrame) : lastFrame};
+    if (frames.isEmpty())
+        return LOC_RAW("The range is too short to edit");
+    if (single)
+        end = std::min(end, grid.timeAtFrame(frames.endFrameExclusive));
+
+    const bool clear = edit == KeyboardPitchEdit::ClearCorrection;
+    std::vector<ManualCorrectionOp> ops;
+    if (clear) {
+        ops = planClearPitchCorrection(curve, frames);
+        if (ops.empty())
+            return LOC_RAW("There is no pitch correction in that range");
+    } else {
+        if (!single && frames.endFrameExclusive - frames.startFrame < 2)
+            return LOC_RAW("The range is too short to edit");
+        const auto trend = fitOriginalF0LogTrend(original, frames.startFrame, frames.endFrameExclusive);
+        ops = planManualCorrectionOps(audioEditingScheme_, original,
+            {frames.startFrame, frames.endFrameExclusive}, [&](int frame) {
+                return single ? firstPitch
+                    : lineAnchorF0WithSourceShape(original, frame, frames.startFrame, frames.endFrameExclusive,
+                                                  firstPitch, lastPitch, currentRetuneSpeed_, trend);
+            }, PitchCorrectionSegment::Source::LineAnchor);
+        if (ops.empty())
+            return LOC_RAW("There is no editable pitch in that range");
+    }
+
+    if (preview) {
+        const double listenStart = std::max(map.timelineToSource(map.projection.timelineStartSeconds), start - 0.25);
+        const double listenEnd = std::min({map.timelineToSource(map.projection.timelineEndSeconds()),
+                                           end + 0.25, listenStart + 4.0});
+        AuditionPitchContour contour;
+        contour.firstFrame = grid.frameAtOrBefore(listenStart);
+        const int limit = std::min(grid.endFrameExclusive(), grid.exclusiveFrameAt(listenEnd) + 1);
+        if (limit <= contour.firstFrame)
+            return LOC_RAW("No playable note");
+        contour.hz.resize(static_cast<size_t>(limit - contour.firstFrame));
+        snap->forEachEffectiveF0Span(contour.firstFrame, limit, [&](int frame, const float* values, int count, float gain) {
+            std::transform(values, values + count, contour.hz.begin() + (frame - contour.firstFrame),
+                           [gain](float hz) { return hz * gain; });
+        });
+        const float gain = static_cast<float>(snap->pitchShiftSettings.getPitchRatio());
+        for (const auto& op : ops)
+            for (int frame = std::max(op.startFrame, contour.firstFrame); frame < std::min(op.endFrameExclusive, limit); ++frame)
+                contour.hz[static_cast<size_t>(frame - contour.firstFrame)] =
+                    op.clear ? original[static_cast<size_t>(frame)] * gain
+                             : op.f0Data[static_cast<size_t>(frame - op.startFrame)];
+        if (processor_->isPlaying()) processor_->pause();
+        noteAudition_->stop();
+        if (!processor_->auditionDraftCurve(editedContentKey_, snap, listenStart, listenEnd, std::move(contour)))
+            return LOC_RAW("No playable note");
+        return {};
+    }
+
+    const auto result = processor_->applyManualCorrection(editedContentKey_, ops, ops.front().startFrame,
+        ops.back().endFrameExclusive - 1, LOC_RAW(KeyboardTuningCommands::keyboardPitchEditName(edit)));
+    if (result.status != ManualCorrectionEditStatus::Applied)
+        return LOC_RAW("Pitch edit failed");
+    const auto& after = result.contentSnapshot;
+    cachedNotes_ = after->notes;
+    lastKnownNotesRevision_ = after->notesRevision;
+    lastKnownPitchRevision_ = after->pitchRevision;
+    applyEditedContentCurve(after->pitchCurve);
+    requestContentRedraw();
+    parameterTargetDidChange();
+    return {};
 }
 
 void PianoRollComponent::startTrackpadPitch()
@@ -7466,7 +7639,7 @@ void PianoRollComponent::handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEv
 #endif
     switch (event) {
         case Event::NoNotes:
-            announceForAccessibility(LOC_RAW("No notes"));
+            announceForAccessibility(describeNoteAnalysis(readEditedSnapshot().get()));
             return;
         case Event::NoSelection:
             announceForAccessibility(LOC_RAW("No note selected"));
@@ -7734,6 +7907,19 @@ juce::String PianoRollComponent::driftPercentText(const Note& note) const
     return juce::String::formatted("%+.0f%%", note.pitchDriftScale * 100.0f);
 }
 
+juce::String PianoRollComponent::describeNoteAnalysis(const EditableContentSnapshot* snapshot) const
+{
+    if (!snapshot)
+        return LOC_RAW("No audio segment selected");
+    switch (snapshot->originalF0State) {
+        case OriginalF0State::Extracting: return LOC_RAW("Pitch analysis is running");
+        case OriginalF0State::Failed: return LOC_RAW("Pitch analysis failed");
+        case OriginalF0State::NotRequested: return LOC_RAW("Pitch analysis has not started");
+        case OriginalF0State::Ready: return LOC_RAW("No notes detected in this clip");
+    }
+    return {};
+}
+
 bool PianoRollComponent::prepareNotesForNavigation(bool feedback)
 {
     const auto snapshot = readEditedSnapshot();
@@ -7743,18 +7929,20 @@ bool PianoRollComponent::prepareNotesForNavigation(bool feedback)
     }
     if (snapshot->notesRevision != lastKnownNotesRevision_ || (cachedNotes_.empty() && !snapshot->notes.empty()))
         refreshEditedContentNotes();
-    if (snapshot->notes.empty() && !snapshot->noteTopologyInitialized) {
-        if (snapshot->originalF0State == OriginalF0State::Extracting) {
-            if (feedback) announceForAccessibility(LOC_RAW("Processing audio"));
+    if (snapshot->notes.empty()) {
+        if (snapshot->originalF0State == OriginalF0State::Extracting
+            || snapshot->originalF0State == OriginalF0State::Failed
+            || !snapshot->hasUsableOriginalF0()) {
+            if (feedback) announceForAccessibility(describeNoteAnalysis(snapshot.get()));
             return false;
         }
-        if (snapshot->originalF0State == OriginalF0State::Ready && snapshot->pitchCurve
-            && !snapshot->pitchCurve->getOriginalF0().empty() && contentCommands_) {
-            if (!contentCommands_->generateNotesOnly(editedContentKey_, getCurrentAutoTuneParams())) {
-                if (feedback) announceForAccessibility(LOC_RAW("Could not generate notes"));
-                return false;
-            }
+        if (!snapshot->noteTopologyInitialized && snapshot->hasUsableOriginalF0() && contentCommands_
+            && contentCommands_->generateNotesOnly(editedContentKey_, getCurrentAutoTuneParams()))
             onNotesRevisionChanged();
+        const auto after = readEditedSnapshot();
+        if (!after || after->notes.empty()) {
+            if (feedback) announceForAccessibility(describeNoteAnalysis(after.get()));
+            return false;
         }
     }
     return true;

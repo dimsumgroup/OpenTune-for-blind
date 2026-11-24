@@ -6013,6 +6013,10 @@ ManualCorrectionEditResult OpenTuneAudioProcessor::applyManualCorrection(
     for (const auto& op : ops) {
         if (op.endFrameExclusive <= op.startFrame)
             continue;
+        if (op.clear) {
+            scratchCurve->clearCorrectionRange(op.startFrame, op.endFrameExclusive);
+            continue;
+        }
         scratchCurve->setManualCorrectionRange(
             op.startFrame,
             op.endFrameExclusive,

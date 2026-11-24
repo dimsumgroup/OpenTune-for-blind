@@ -6,6 +6,36 @@
 
 namespace OpenTune {
 
+std::shared_ptr<const TimeGridSnapshot> planTimeGridGroupShift(
+    const std::shared_ptr<const TimeGridSnapshot>& grid, const std::vector<uint64_t>& ids,
+    double delta, double visibleStart, double visibleEnd)
+{
+    if (!grid || ids.empty() || !std::isfinite(delta) || delta == 0.0 || !(visibleStart < visibleEnd))
+        return {};
+
+    auto handles = grid->handles();
+    const auto selected = [&ids](const TimeHandle& handle) {
+        return !handle.isEndpoint() && std::find(ids.begin(), ids.end(), handle.id) != ids.end();
+    };
+    constexpr double spacing = TimeGridSnapshot::kMinOutputSpacingSeconds;
+    size_t moved = 0;
+    for (size_t i = 1; i + 1 < handles.size(); ++i) {
+        auto& handle = handles[i];
+        if (!selected(handle))
+            continue;
+        const double output = handle.output_seconds + delta;
+        if (output < visibleStart || output >= visibleEnd
+            || (!selected(handles[i - 1]) && output < handles[i - 1].output_seconds + spacing)
+            || (!selected(handles[i + 1]) && output > handles[i + 1].output_seconds - spacing))
+            return {};
+        handle.output_seconds = output;
+        ++moved;
+    }
+    if (moved != ids.size())
+        return {};
+    return TimeGridSnapshot::makeFromHandles(std::move(handles));
+}
+
 std::shared_ptr<const TimeGridSnapshot> planTimeGridDrag(
     const std::shared_ptr<const TimeGridSnapshot>& original,
     uint64_t draggedHandleId,

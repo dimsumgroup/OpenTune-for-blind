@@ -99,7 +99,21 @@ Command 加 Option 加 E 匯出所選軌道為 48 kHz WAV。Command 加 Shift �
 
 開啟 Notes 並選一粒音。在 File → Adjust selected note 可讀出時間及參數、試聽、恢復原唱音高、分割合併音符、微調音量及開啟 EQ。Dyne 另有調變和漂移。讀音符資料時，兩種模式都會讀出音量。File 選單亦可執行 Tune 的自動校正或 Dyne 的音高吸附。EQ 打開後可用 Tab 巡覽已有名稱的控制項。
 
-如已開啟實驗性功能，可從 File 的時間工具子選單選上一個／下一個控制點、讀取位置、在播放頭插點、逐次移動 10 毫秒或移除控制點。這些操作使用原有時間伸縮和撤銷機制，每次編輯一個控制點。
+如已開啟實驗性功能，可從 File 的時間工具子選單選上一個／下一個控制點、讀取位置、在播放頭插點、逐次移動 10 毫秒或移除控制點。這些操作使用原有時間伸縮和撤銷機制。
+
+## 回到修音位置與按時間修音
+
+按 Command 加 Option 加 T，或從 File 選 Read current editing position，可讀出軌道、片段、音符、播放頭和草稿狀態。這個查詢會保留草稿和試聽。開啟無障礙模式後，在片段之間切換會記住原有音符。用 Command 加數字切回原軌時，如果工程已暫停，也會回到記住的時間。用片段搜尋或輸入時間明確跳轉時，仍跟從你指定的新位置。離開對話框會把焦點放回目前的編輯畫面。沒有音符時，程式會區分尚未開始分析、正在分析、分析失敗和分析後沒有偵測到音符。
+
+按住 K／L 或拖觸控板時，程式不逐步讀出音分。想查當前數值可按 I。拖動或長按完成時會有簡短提示。草稿套用或放棄也會報讀。畫線時可用 F1 查快捷鍵。
+
+在 File 的 Edit pitch by time 子選單，可按工程時間操作，不用先選中一粒音。音高可用 A4、C#4、Db4 或 MIDI 編號 69。範圍只可在目前片段內。
+
+- Add missed note by time 補畫漏掉的音符。輸入開始、結束及音高。若與現有音符重疊，程式會提示你縮窄範圍。補畫可以加入音符資料，但沒有可辨識音高的錄音不會憑空變成有音高的人聲。
+- Draw pitch line between two anchors 在兩個時間和音高之間連線。Set a single pitch anchor by time 可單獨改一個分析格的音高。兩者可在音符以外操作，並沿用目前模式可編輯的音高範圍。
+- Restore pitch in a time range 會移除該範圍的音高校正，保留原唱分析、音符、全片段移調和範圍外的修正。音符的目標資料仍然存在，再次編輯該音符時可能重新套用校正。錨點及局部還原可用 Listen before applying 試聽，最多約四秒，以原始錄音速度聽音高改動。確認才套用。按 Command 加 Z 可撤銷整次編輯。
+
+時間工具用 Extend selection to previous／next time handle 把鄰近控制點加入選取。同一個 Move time handle earlier／later 指令會把整組移動 10 毫秒，各點間距不變。若其中一點到達片段邊界或碰到未選取的控制點，整組保持原位。用一般上一點／下一點指令可回到單選。
 
 ## Verification
 
@@ -133,8 +147,8 @@ Linux checks exercised stale draft identity and revisions, restored stroke histo
 
 The latest keyboard paths cover chronological clip selection, renaming, trimming and listening around either boundary. The finder uses an editable search field and a standard JUCE result combo box. The audio test checks the boundary with a preceding clip, corrected vocal, silence and an unrelated accompaniment track. The time-handle test covers inserting into a trimmed clip, moving by 10 ms, navigation and deletion. Trim and time-handle edits reuse the pointer planners.
 
-The tool review found remaining pointer workflows for OpenTune's free placement of a new note or independent anchor segment, range erasure outside a note draft and group manipulation of time handles. Note-local point editing is available through the pitch-curve draft. The new EQ entry reuses the existing keyboard popup. Native VoiceOver traversal and editing inside the popup and the new dialogs need verification.
+The standalone File menu now provides keyboard workflows for missed notes, independent pitch anchors, non-destructive correction removal and group nudges. The group edit uses a uniform delta and rejects moves that would cross unselected neighbours or clip bounds. The new cases exercise keyboard pitch notation, trimmed/warped time conversion, half-open correction removal and group movement. Native VoiceOver traversal, modal focus restoration and the sound of the range preview still require a Mac check.
 
 ## Next task
 
-On macOS when available, follow the checklist in order. Capture a repeatable starting point before adding features to the keyboard workflows. The open accessibility work includes free note and independent anchor creation, erasing a range outside the note draft, and editing several time handles together.
+On macOS when available, follow the checklist in order. Capture a repeatable starting point before adding features to the keyboard workflows.

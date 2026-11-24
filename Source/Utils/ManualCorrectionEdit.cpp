@@ -5,6 +5,24 @@
 
 namespace OpenTune {
 
+std::vector<ManualCorrectionOp> planClearPitchCorrection(const PitchCurveSnapshot& curve, F0FrameRange range)
+{
+    range.startFrame = std::max(0, range.startFrame);
+    range.endFrameExclusive = std::min(static_cast<int>(curve.size()), range.endFrameExclusive);
+    if (range.isEmpty())
+        return {};
+    const auto& segments = curve.getCorrectionSegments();
+    if (std::none_of(segments.begin(), segments.end(), [range](const auto& segment) {
+            return segment.startFrame < range.endFrameExclusive && segment.endFrame > range.startFrame;
+        }))
+        return {};
+    ManualCorrectionOp op;
+    op.startFrame = range.startFrame;
+    op.endFrameExclusive = range.endFrameExclusive;
+    op.clear = true;
+    return {std::move(op)};
+}
+
 std::vector<ManualCorrectionOp> planManualCorrectionOps(
     AudioEditingScheme::Scheme scheme,
     const std::vector<float>& originalF0,

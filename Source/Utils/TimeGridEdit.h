@@ -7,6 +7,10 @@
 
 namespace OpenTune {
 
+std::shared_ptr<const TimeGridSnapshot> planTimeGridGroupShift(
+    const std::shared_ptr<const TimeGridSnapshot>& grid, const std::vector<uint64_t>& ids,
+    double delta, double visibleStart, double visibleEnd);
+
 struct TimeGridHandleMove {
     std::uint64_t handleId = 0;
     double outputSeconds = 0.0;

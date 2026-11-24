@@ -258,10 +258,33 @@ bool checkEmptyPlans()
     return emptySource.empty() && emptyRange.empty();
 }
 
+bool checkRangeClearsCorrectionsOnly()
+{
+    const auto originalF0 = std::vector<float>(8, 200.0f);
+    const auto original = std::make_shared<PitchCurveSnapshot>(
+        originalF0, std::vector<float>(8, 1.0f),
+        std::vector<PitchCorrectionSegment>{{1, 7, std::vector<float>(6, 240.0f),
+                                             PitchCorrectionSegment::Source::LineAnchor}},
+        441, 44100.0);
+    const auto ops = planClearPitchCorrection(*original, {3, 5});
+    if (ops.size() != 1 || !ops.front().clear || !planClearPitchCorrection(*original, {7, 8}).empty())
+        return false;
+    const auto curve = PitchCurve::fromSnapshot(original);
+    const auto after = curve->clearCorrectionRange(ops.front().startFrame, ops.front().endFrameExclusive);
+    const auto& kept = after->getCorrectionSegments();
+    return after->getOriginalF0() == originalF0 && after->getErasedRanges().empty()
+        && kept.size() == 2 && kept[0].startFrame == 1 && kept[0].endFrame == 3
+        && kept[1].startFrame == 5 && kept[1].endFrame == 7;
+}
+
 } // namespace
 
 int main()
 {
+    if (!checkRangeClearsCorrectionsOnly()) {
+        std::cerr << "Range clearing must preserve original pitch and correction outside the range\n";
+        return 1;
+    }
     if (!checkHandDrawStrokeDirectionAndNonMidpoints()) {
         std::cerr << "Manual correction hand-draw direction check failed\n";
         return 1;

@@ -2,7 +2,9 @@
 #include "Standalone/UI/PianoRoll/PianoRollToolHandler.h"
 #include "ContentEditCommandsStub.h"
 #include "Standalone/KeyboardTuningCommands.h"
+#include "Standalone/KeyboardPitchRange.h"
 #include "Standalone/UI/PianoRollComponent.h"
+#include "Utils/TimeGridEdit.h"
 #include <cmath>
 #include <cstdio>
 
@@ -34,6 +36,15 @@ int main()
         });
         // The clip begins at project time 20 but is trimmed to start at output time 1.
         const PianoRollTimeMap map({20.0, 4.0, 1.0, 4.0}, *grid, {});
+        const auto keyboardRange = keyboardPitchSourceRange(map, 20.5, 22.0);
+        check(keyboardRange && close(keyboardRange->getStart(), 1.0) && close(keyboardRange->getEnd(), 2.0),
+              "keyboard pitch range maps trimmed and warped project time to the source");
+        check(!keyboardPitchSourceRange(map, 19.9, 22) && !keyboardPitchSourceRange(map, 22, 22),
+              "keyboard pitch range rejects outside and empty ranges");
+        check(parseKeyboardPitch("A4") == parseKeyboardPitch("69")
+                  && parseKeyboardPitch("C#4") == parseKeyboardPitch("Db4")
+                  && !parseKeyboardPitch("A") && !parseKeyboardPitch("A10") && !parseKeyboardPitch("0"),
+              "keyboard pitch accepts note names and MIDI with validated bounds");
         std::vector<Note> notes(4);
         notes[0].startTime = 2.0; notes[0].endTime = 2.5;
         notes[1].startTime = 0.25; notes[1].endTime = 1.5;
@@ -178,6 +189,23 @@ int main()
         handler.useTimeHandleControl(Action::Remove, 10.5);
         check(find() == snapshot->timeGrid->handles().end() && state.timeTool.selectedHandleId == 0,
               "time handle removal clears the selection");
+        handler.useTimeHandleControl(Action::Insert, 10.5);
+        handler.useTimeHandleControl(Action::Insert, 11.0);
+        handler.useTimeHandleControl(Action::ExtendPrevious, 11.0);
+        check(state.timeTool.additionalSelectedIds.size() == 1, "extend keeps the previously selected time handle");
+        const auto beforeShift = snapshot->timeGrid;
+        handler.useTimeHandleControl(Action::Later, 11.0);
+        const auto& shifted = snapshot->timeGrid->handles();
+        check(shifted.size() == 4 && close(shifted[1].output_seconds, 1.01)
+                                  && close(shifted[2].output_seconds, 1.51),
+              "group nudge moves all selected points by the same project-time delta");
+        if (shifted.size() == 4) {
+            const std::vector<uint64_t> ids{shifted[1].id, shifted[2].id};
+            check(!planTimeGridGroupShift(beforeShift, ids, 1.2, 0.5, 2.5)
+                  && !planTimeGridGroupShift(beforeShift, ids, 0.0, 0.5, 2.5),
+                  "blocked group shifts leave the whole group unchanged");
+        }
+        state.timeTool.clear();
         snapshot->timeGrid = original;
     }
     const auto use = [&](NoteControl action, NoteParameter param = NoteParameter::PitchCent, int steps = 1) {

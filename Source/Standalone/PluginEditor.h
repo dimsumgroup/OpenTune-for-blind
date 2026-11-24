@@ -223,6 +223,11 @@ private:
     void applyTransportSeek(double timeSeconds, bool keyboardJump = false);
     void jumpForKeyboard(double seconds);
     void showGoToTimeDialog();
+    void restoreKeyboardEditingFocus();
+    void announceEditingContext();
+    void showKeyboardPitchEdit(KeyboardPitchEdit edit);
+    void rememberNotePosition();
+    std::optional<double> restoreNotePosition();
     void applyTransportPlayFromLastStart();
     void applyTransportPauseAtLastStart();
     void applyLoopEnabled(bool enabled);
@@ -243,6 +248,8 @@ private:
     void enableKeyboardTuning();
     bool openNotesForKeyboard(bool announceClip);
     void selectKeyboardTrack(int track);
+    std::unordered_map<uint64_t, PianoRollComponent::RememberedNote> rememberedNotes_;
+    uint64_t editingPlacementId_ = 0;
     void performTrackMixCommand(juce::CommandID id);
     juce::String describeTrack(int track) const;
     juce::PopupMenu makeTrackMenu();

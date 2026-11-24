@@ -497,6 +497,19 @@ public:
     void compareSelectedNote();
     void startTrackpadPitch();
     void startNoteCurve(bool tail);
+    juce::String describeEditingNote() const;
+    juce::String editPitchByTime(KeyboardPitchEdit, double first, double last,
+                                float firstPitch, float lastPitch, bool preview);
+    struct RememberedNote {
+        std::weak_ptr<const juce::AudioBuffer<float>> audio;
+        ContentKey content;
+        uint64_t notesRevision;
+        int index;
+        double sourceSeconds;
+    };
+    std::optional<RememberedNote> rememberNotePosition() const;
+    std::optional<double> restoreNotePosition(const RememberedNote&);
+    void setKeyboardPlaybackAnchor(double time) { explicitSeekAnchor_ = time; }
     void suspendPitchPreview();
     void resumeDraft();
     void toggleDraftMix();
@@ -508,7 +521,7 @@ public:
         return pitchPreview_ && pitchPreview_->curve ? &*pitchPreview_->curve : nullptr;
     }
     juce::String curveDraftHelp() const;
-    void describeCurveCursor(bool includeHelp = false, const juce::String& action = {});
+    void describeCurveCursor(const juce::String& action = {});
     void commitNoteCurve(const NoteCurveDraft& draft);
     void startPitchPreview(int holdKey);
     void updatePreviewCents(int cents);
@@ -861,6 +874,7 @@ private:
     void syncNoteAccessibilityItems();
     void clearNoteAccessibilityItems();
     bool prepareNotesForNavigation(bool feedback);
+    juce::String describeNoteAnalysis(const EditableContentSnapshot* snapshot) const;
     void handleKeyboardNote(PianoRollToolHandler::KeyboardNoteEvent event, const std::vector<Note>& notes, int index);
     enum class NoteDetail { Navigation, Target, Adjustment, Full };
     juce::String describeKeyboardNote(const std::vector<Note>& notes, int index, NoteDetail detail) const;
