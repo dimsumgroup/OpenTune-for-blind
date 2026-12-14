@@ -146,6 +146,7 @@ public:
     void onHeartbeatTick();
 #if JucePlugin_Build_Standalone
     std::function<void()> toggleEditedTrackSolo;
+    std::function<void()> onMenuStateChanged;
     std::optional<double> prepareKeyboardPlayback();
     void focusNoteAtPlayhead(double time, bool feedback);
 #endif
@@ -542,6 +543,7 @@ public:
     const NoteCurveDraft* currentDraft() const {
         return pitchPreview_ && pitchPreview_->curve ? &*pitchPreview_->curve : nullptr;
     }
+    const NoteCurveDraft* draftForHistory() const;
     juce::String curveDraftHelp() const;
     void describeCurveCursor(const juce::String& action = {});
     void commitNoteCurve(const NoteCurveDraft& draft);

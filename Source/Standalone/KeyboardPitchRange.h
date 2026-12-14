@@ -25,7 +25,7 @@ inline std::optional<float> parseKeyboardPitch(juce::String input)
     if (input[1] == '#' || input[1] == 0x266f) {
         ++pitchClass;
         ++octaveStart;
-    } else if (input[1] == 'b' || input[1] == 0x266d) {
+    } else if (input[1] == 'b' || input[1] == 'B' || input[1] == 0x266d) {
         --pitchClass;
         ++octaveStart;
     }

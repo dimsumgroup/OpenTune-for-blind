@@ -681,6 +681,7 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
         trackSoloToggled(track, solo);
         a11y::announce(pianoRoll_, solo ? LOC_RAW("Track solo on") : LOC_RAW("Track solo off"));
     };
+    pianoRoll_.onMenuStateChanged = [this] { menuBar_.menuItemsChanged(); };
     keyboardCommands_.setFirstCommandTarget(this);
     keyboardCommands_.registerAllCommandsForTarget(this);
     addKeyListener(keyboardCommands_.getKeyMappings());
@@ -690,11 +691,11 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
 
     // Undo/Redo 菜单项实时反映撤销栈状态
     menuBar_.canUndoQuery = [this]() {
-        if (const auto* draft = pianoRoll_.currentDraft()) return draft->canUndo();
+        if (const auto* draft = pianoRoll_.draftForHistory()) return draft->canUndo();
         return processorRef_.getUndoManager().canUndo();
     };
     menuBar_.canRedoQuery = [this]() {
-        if (const auto* draft = pianoRoll_.currentDraft()) return draft->canRedo();
+        if (const auto* draft = pianoRoll_.draftForHistory()) return draft->canRedo();
         return processorRef_.getUndoManager().canRedo();
     };
     menuBar_.noteGenerationContext = [this] {
@@ -857,10 +858,12 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
     });
     processorRef_.setContentEditCompletedCallback([this](ContentKey) {
         projectSession_.markDirty();
+        menuBar_.menuItemsChanged();
     });
     processorRef_.setPlacementChangedCallback([this] {
         projectSession_.markDirty();
         arrangementView_.requestContentRedraw();
+        menuBar_.menuItemsChanged();
         triggerAsyncUpdate();
     });
     juce::Component::SafePointer<OpenTuneAudioProcessorEditor> safeThis(this);
@@ -2336,6 +2339,8 @@ void OpenTuneAudioProcessorEditor::syncSharedAppPreferences()
     CursorThemeManager::getInstance().setStyle(preferencesState.standalone.cursorStyle);
     menuBar_.setTrackColorMode(sharedPreferences.trackColorMode);
     trackPanel_.setTrackColorMode(sharedPreferences.trackColorMode);
+    keyboardCommands_.commandStatusChanged();
+    menuBar_.menuItemsChanged();
 }
 
 void OpenTuneAudioProcessorEditor::syncTrackColorsToPanel()
@@ -4537,6 +4542,7 @@ ControlTrackCommandResult OpenTuneAudioProcessorEditor::duplicateTrack(int track
     }
 
     trackPanel_.setVisibleTrackCount(visibleCount + 1);
+    menuBar_.menuItemsChanged();
     return ControlTrackCommandResult::Applied;
 }
 
@@ -4558,6 +4564,7 @@ ControlTrackCommandResult OpenTuneAudioProcessorEditor::deleteTrack(int trackId)
 
     trackPanel_.setVisibleTrackCount(visibleCount - 1);
     syncActiveSelectionFromProcessor();
+    menuBar_.menuItemsChanged();
     return ControlTrackCommandResult::Applied;
 }
 
@@ -4806,22 +4813,29 @@ bool OpenTuneAudioProcessorEditor::perform(const InvocationInfo& invocation)
         }
         pianoRoll_.grabKeyboardFocus();
         if (adjustment) {
-            if (adjustment->parameter != NoteParameter::Drift || pianoRoll_.isOpenDyne())
+            if (adjustment->parameter != NoteParameter::Drift || pianoRoll_.isOpenDyne()) {
+                pianoRoll_.suspendPitchPreview();
                 pianoRoll_.useAccessibleNoteControl(adjustment->action, adjustment->parameter);
+            }
         } else if (note) {
-            if (note->parameter != NoteParameter::Modulation || pianoRoll_.isOpenDyne())
+            if (note->parameter != NoteParameter::Modulation || pianoRoll_.isOpenDyne()) {
+                pianoRoll_.suspendPitchPreview();
                 pianoRoll_.useAccessibleNoteControl(note->action, note->parameter);
-        } else if (id == noteEq)
+            }
+        } else if (id == noteEq) {
+            pianoRoll_.suspendPitchPreview();
             pianoRoll_.useAccessibleNoteControl(NoteControl::Equalizer, NoteParameter::PitchCent);
-        else if (id == drawCurve || id == editTail)
+        } else if (id == drawCurve || id == editTail)
             pianoRoll_.startNoteCurve(id == editTail);
         else if (id == trackpadPitch)
             pianoRoll_.startTrackpadPitch();
         else if (id == compareNote)
             pianoRoll_.compareSelectedNote();
-        else
+        else {
+            pianoRoll_.suspendPitchPreview();
             pianoRoll_.useAccessibleNoteControl(id == nextNote ? NoteControl::Next : NoteControl::Previous,
                                                 NoteParameter::PitchCent);
+        }
     } else if (id == importVocal)
         chooseAudioForImport(true);
     else if (id == playPause)
@@ -4889,6 +4903,7 @@ void OpenTuneAudioProcessorEditor::selectClipForKeyboard(const StandaloneArrange
     const auto id = entry.key.placementId;
     StandaloneArrangement::Placement clip;
     if (!arrangement->getPlacementById(track, id, clip)) {
+        restoreKeyboardEditingFocus();
         a11y::announce(*this, LOC(kNoAudioClipSelected));
         return;
     }
@@ -4901,12 +4916,10 @@ void OpenTuneAudioProcessorEditor::selectClipForKeyboard(const StandaloneArrange
     processorRef_.setPosition(clip.timelineStartSeconds);
     processorRef_.recordControlCall(OpenTuneAudioProcessor::DiagnosticControlCall::Seek);
     arrangementView_.selectSinglePlacement(track, id);
-    if (isWorkspaceView_) {
-        arrangementView_.grabKeyboardFocus();
-    } else {
-        pianoRoll_.grabKeyboardFocus();
+    menuBar_.menuItemsChanged();
+    restoreKeyboardEditingFocus();
+    if (!isWorkspaceView_)
         pianoRoll_.focusNoteAtPlayhead(clip.timelineStartSeconds, false);
-    }
     a11y::announce(*this, describeClipEntry({{track, id, entry.key.trackIdentity}, clip.name,
         clip.timelineStartSeconds, clip.durationSeconds, true}));
 }
@@ -5048,6 +5061,7 @@ void OpenTuneAudioProcessorEditor::performClipCommand(juce::CommandID id)
     }
     if (id == splitSelectedClip) {
         a11y::announce(*this, arrangementView_.splitPlacementsAt({{track, placementId}}, processorRef_.getPosition()));
+        menuBar_.menuItemsChanged();
         return;
     }
     if (id == auditionClipStart || id == auditionClipEnd) {
@@ -5254,6 +5268,7 @@ bool OpenTuneAudioProcessorEditor::openClipFromMenu(StandaloneArrangement::Place
     }
     if (trackId >= trackPanel_.getVisibleTrackCount())
         trackPanel_.setVisibleTrackCount(trackId + 1);
+    menuBar_.menuItemsChanged();
     pianoRoll_.grabKeyboardFocus();
     if (appPreferences_.getAccessibilityModeEnabled())
         if (auto* handler = pianoRoll_.getAccessibilityHandler())

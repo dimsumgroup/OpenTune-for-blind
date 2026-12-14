@@ -4200,6 +4200,22 @@ juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action
     const auto current = std::find_if(handles.begin(), handles.end(), [&](const auto& handle) {
         return handle.id == selection.selectedHandleId && visible(handle);
     });
+    {
+        auto& others = selection.additionalSelectedIds;
+        std::vector<uint64_t> validOthers;
+        validOthers.reserve(others.size());
+        for (uint64_t id : others) {
+            if (id == selection.selectedHandleId
+                || std::find(validOthers.begin(), validOthers.end(), id) != validOthers.end())
+                continue;
+            const bool existsVisible = std::any_of(handles.begin(), handles.end(), [&](const auto& handle) {
+                return handle.id == id && visible(handle);
+            });
+            if (existsVisible)
+                validOthers.push_back(id);
+        }
+        others = std::move(validOthers);
+    }
     const bool extend = action == Action::ExtendPrevious || action == Action::ExtendNext;
     if (extend || action == Action::Previous || action == Action::Next) {
         const TimeHandle* target = nullptr;
@@ -4227,8 +4243,10 @@ juce::String PianoRollToolHandler::useTimeHandleControl(TimeHandleControl action
             ctx_.repaintTimeGridHandles();
         return describe(*target);
     }
-    if (current == handles.end())
+    if (current == handles.end()) {
+        selection.additionalSelectedIds.clear();
         return LOC_RAW("No time handle selected");
+    }
     if (action == Action::Read)
         return describe(*current);
     if (action == Action::Remove) {
