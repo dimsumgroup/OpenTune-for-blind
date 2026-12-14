@@ -1985,6 +1985,7 @@ if(OPENTUNE_BUILD_TESTS)
     add_executable(OpenTuneManualCorrectionEditTests
         Tests/ManualCorrectionEditTests.cpp
         Source/Utils/ManualCorrectionEdit.cpp
+        Source/Utils/PitchCurve.cpp
     )
     target_include_directories(OpenTuneManualCorrectionEditTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
