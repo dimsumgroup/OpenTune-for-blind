@@ -1,0 +1,89 @@
+name: Build macOS VoiceOver
+
+# Unsigned (ad-hoc signed) macOS Universal2 build + C++ unit tests for the VoiceOver fork.
+# Runs on voiceover-handoff pushes or manual workflow_dispatch without Apple Developer ID secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Build and run macOS C++ unit tests"
+        required: false
+        type: boolean
+        default: true
+  push:
+    branches:
+      - voiceover-handoff
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voiceover-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS Universal2 (Unsigned + Tests)
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set package label
+        run: |
+          echo "OPENTUNE_BUILD_LABEL=voiceover-$(git rev-parse --short=7 HEAD)" >> "${GITHUB_ENV}"
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Download macOS dependencies
+        run: bash scripts/github_actions/fetch-macos-deps.sh
+
+      - name: Restore cached ONNX Runtime
+        id: ort-cache
+        uses: actions/cache@v4
+        with:
+          path: ThirdParty/onnxruntime-osx-universal2-1.20.0
+          key: onnxruntime-osx-universal2-1.20.0-${{ hashFiles('scripts/build-onnxruntime-macos.sh') }}
+
+      - name: Assemble ONNX Runtime universal2
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-onnxruntime-macos.sh
+
+      - name: Remove ONNX Runtime intermediate directories
+        if: always()
+        run: |
+          rm -rf ThirdParty/.onnxruntime-1.20.0-package
+
+      - name: Build and package macOS Universal2 (ad-hoc signed)
+        run: bash scripts/github_actions/package-macos.sh
+
+      - name: Build and run VoiceOver C++ unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: |
+          cmake -S . -B build-macos-universal2-ninja -DOPENTUNE_BUILD_TESTS=ON
+          cmake --build build-macos-universal2-ninja --parallel --target \
+            OpenTuneStandaloneClipNavigationTests \
+            OpenTuneAccessibleNoteControlTests \
+            OpenTuneHeldVocalPreviewTests \
+            OpenTuneAlignedTrackExportTests \
+            OpenTuneManualCorrectionEditTests \
+            OpenTuneNoteSpeechTests
+          DYLD_LIBRARY_PATH="${PWD}/ThirdParty/onnxruntime-osx-universal2-1.20.0/lib" \
+            ctest --test-dir build-macos-universal2-ninja --output-on-failure \
+            -R '^(StandaloneClipNavigationTests|AccessibleNoteControlTests|HeldVocalPreviewTests|AlignedTrackExportTests|ManualCorrectionEditTests|NoteSpeechTests)$'
+
+      - name: Upload macOS Universal2 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenTune-VoiceOver-macOS-Universal2
+          path: dist/*.pkg
+          if-no-files-found: error
+          retention-days: 30

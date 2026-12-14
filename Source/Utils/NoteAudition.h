@@ -80,8 +80,6 @@ private:
     std::atomic<float> loopPitchRatio_{1.0f};
     static_assert(std::atomic<float>::is_always_lock_free);
 
-    friend struct AuditionRealtimeTestAccess;
-
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NoteAudition)
 };
 

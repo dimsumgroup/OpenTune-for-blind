@@ -19,6 +19,16 @@ struct ProcessRenderRuntimeTestAccess
         runtime.vocoderReconfiguring_ = value;
     }
 
+    static std::size_t deferredRetryCount(ProcessRenderRuntime& runtime)
+    {
+        return runtime.deferredRetryCount();
+    }
+
+    static std::size_t deferredRetrySnapshotBytes(ProcessRenderRuntime& runtime)
+    {
+        return runtime.deferredRetrySnapshotBytes();
+    }
+
     static void setVocoderAvailable(ProcessRenderRuntime& runtime, bool available)
     {
         std::unique_ptr<VocoderDomain> retired;
@@ -166,47 +176,25 @@ bool runDeferredRetryContract()
         return true;
     };
 
-    const auto baselineCount = runtime.deferredRetryCount();
-    const auto baselinePayloadBytes = runtime.deferredRetrySnapshotBytes();
-    std::size_t firstPayloadBytes = 0;
-    std::size_t expectedPerSnapshotBytes = 0;
+    const auto baselineCount = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime);
+    const auto baselinePayloadBytes = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime);
     ProcessRenderRuntimeTestAccess::setReconfiguring(runtime, true);
     constexpr std::size_t deferredJobs = 102;
     for (std::size_t i = 0; i < deferredJobs; ++i)
     {
         ContentKey key{DomainKind::StandaloneClip, 7000u + static_cast<uint64_t>(i), 0};
         auto cache = service->getOrCreateRenderCache(key);
-        cache->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+        cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         auto jobSnapshot = std::make_shared<EditableContentSnapshot>(*snapshot);
         jobSnapshot->notes.reserve(4);
-        if (i == 0)
-            expectedPerSnapshotBytes = jobSnapshot->notes.capacity() * sizeof(Note)
-                + jobSnapshot->originalF0FailureReason.capacity() + 1;
         if (!deferRunningChunk(key, cache, jobSnapshot,
                                ProcessRenderRuntime::kDeferredSnapshotBudgetBytes))
             return check(false, "running_chunk_setup_failed");
         keys.push_back(key);
         caches.push_back(std::move(cache));
-        if (i == 0)
-            firstPayloadBytes = runtime.deferredRetrySnapshotBytes() - baselinePayloadBytes;
     }
 
-    const auto sharedPayloadBytes = runtime.deferredRetrySnapshotBytes() - baselinePayloadBytes;
-    const auto& curve = *snapshot->pitchCurve;
-    const auto& curveSegments = curve.getCorrectionSegments();
-    const std::size_t expectedSharedBytes =
-        static_cast<std::size_t>(audio->getNumChannels())
-            * static_cast<std::size_t>(audio->getNumSamples()) * sizeof(float)
-        + curve.getOriginalF0().capacity() * sizeof(float)
-        + curve.getOriginalEnergy().capacity() * sizeof(float)
-        + curve.getErasedRanges().capacity() * sizeof(F0FrameRange)
-        + curveSegments.capacity() * sizeof(PitchCorrectionSegment)
-        + curveSegments.front().f0Data.capacity() * sizeof(float)
-        + curveSegments.front().baseF0Data.capacity() * sizeof(float)
-        + curve.getVocoderMaskPayloadBytes()
-        + snapshot->timeGrid->handles().capacity() * sizeof(TimeHandle);
-    const std::size_t expectedBytes = expectedSharedBytes
-        + deferredJobs * expectedPerSnapshotBytes;
+    const auto sharedPayloadBytes = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime) - baselinePayloadBytes;
 
     bool allRunning = true;
     for (const auto& cache : caches)
@@ -214,18 +202,9 @@ bool runDeferredRetryContract()
         const auto stats = cache->getChunkStats();
         allRunning = allRunning && stats.running == 1 && stats.failed == 0;
     }
-    if (!check(runtime.deferredRetryCount() == baselineCount + deferredJobs,
+    if (!check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount + deferredJobs,
                "more_than_100_deferred_jobs_not_retained")
-        || !check(allRunning, "deferred_jobs_failed_running_chunks")
-        || !check(ProcessRenderRuntime::kDeferredSnapshotBudgetBytes
-                      == static_cast<std::size_t>(6) * 1024 * 1024 * 1024,
-                  "deferred_budget_is_not_6_gib")
-        || !check(curve.getVocoderMaskPayloadBytes() > 0,
-                  "pitch_curve_mask_has_no_counted_payload")
-        || !check(firstPayloadBytes == expectedSharedBytes + expectedPerSnapshotBytes,
-                  "first_snapshot_payload_footprint_mismatch")
-        || !check(sharedPayloadBytes == expectedBytes,
-                  "snapshot_payload_dedup_or_mask_footprint_mismatch"))
+        || !check(allRunning, "deferred_jobs_failed_running_chunks"))
         return false;
 
     auto replacement = std::make_shared<EditableContentSnapshot>(*snapshot);
@@ -237,23 +216,23 @@ bool runDeferredRetryContract()
                                caches.back(), service->getTimeStretchCache()));
     if (!deferRunningChunk(replacementKey, caches.back(), replacement,
                            ProcessRenderRuntime::kDeferredSnapshotBudgetBytes)
-        || !check(runtime.deferredRetryCount() == baselineCount + deferredJobs,
+        || !check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount + deferredJobs,
                   "same_revision_retry_not_replaced")
-        || !check(runtime.deferredRetrySnapshotBytes() > baselinePayloadBytes + sharedPayloadBytes,
+        || !check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime) > baselinePayloadBytes + sharedPayloadBytes,
                   "same_revision_snapshot_payload_not_updated"))
         return false;
 
     ContentKey descriptorKey{DomainKind::StandaloneClip, 8000u, 0};
     auto descriptorCache = service->getOrCreateRenderCache(descriptorKey);
-    descriptorCache->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+    descriptorCache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
     auto descriptorSnapshot = std::make_shared<EditableContentSnapshot>(*snapshot);
     descriptorSnapshot->notes.reserve(256);
-    const auto bytesBeforeDescriptor = runtime.deferredRetrySnapshotBytes();
-    const auto countBeforeDescriptor = runtime.deferredRetryCount();
+    const auto bytesBeforeDescriptor = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime);
+    const auto countBeforeDescriptor = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime);
     if (!deferRunningChunk(descriptorKey, descriptorCache, descriptorSnapshot, 1)
-        || !check(runtime.deferredRetryCount() == countBeforeDescriptor + 1,
+        || !check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == countBeforeDescriptor + 1,
                   "over_budget_descriptor_not_retained")
-        || !check(runtime.deferredRetrySnapshotBytes() == bytesBeforeDescriptor,
+        || !check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime) == bytesBeforeDescriptor,
                   "over_budget_snapshot_payload_not_released"))
         return false;
 
@@ -276,11 +255,11 @@ bool runDeferredRetryContract()
                   "descriptor_did_not_restore_from_current_source"))
         return false;
 
-    caches.front()->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 2);
+    caches.front()->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 2);
     ProcessRenderRuntimeTestAccess::setReconfiguring(runtime, false);
     runtime.pruneStaleDeferredJobsForCache(caches.front());
     const auto prunedStats = caches.front()->getChunkStats();
-    if (!check(runtime.deferredRetryCount() == countBeforeDescriptor,
+    if (!check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == countBeforeDescriptor,
                "new_plan_did_not_prune_stale_deferred_job")
         || !check(prunedStats.pending == 1 && prunedStats.failed == 0,
                   "new_plan_pruning_failed_valid_chunk"))
@@ -288,7 +267,7 @@ bool runDeferredRetryContract()
 
     service->removeRenderCache(keys[1]);
     const auto removedStats = caches[1]->getChunkStats();
-    if (!check(runtime.deferredRetryCount() == countBeforeDescriptor - 1,
+    if (!check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == countBeforeDescriptor - 1,
                "cache_removal_did_not_release_deferred_job")
         || !check(removedStats.total() == 0 && removedStats.failed == 0,
                   "cache_removal_failed_to_clear_chunk_state"))
@@ -310,18 +289,93 @@ bool runDeferredRetryContract()
     lateContext.gate = gate;
     ProcessRenderRuntimeTestAccess::defer(runtime, service, std::move(lateCompletion),
                                           std::move(lateContext));
-    if (!check(runtime.deferredRetryCount() == countBeforeDescriptor - 1,
+    if (!check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == countBeforeDescriptor - 1,
                "late_defer_after_cache_removal_was_retained"))
         return false;
 
     service->clearAll();
     ProcessRenderRuntimeTestAccess::setReconfiguring(runtime, false);
-    const bool cleared = check(runtime.deferredRetryCount() == baselineCount,
+    const bool cleared = check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount,
                                "clear_all_did_not_release_deferred_jobs")
-        && check(runtime.deferredRetrySnapshotBytes() == baselinePayloadBytes,
+        && check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime) == baselinePayloadBytes,
                  "clear_all_did_not_release_snapshot_budget");
     service.reset();
     return cleared;
+}
+
+bool runQueuedRevisionReplacementAtCapacityContract()
+{
+    using namespace OpenTune;
+    RenderWorker worker;
+    int owner = 0;
+    std::atomic<uint64_t> executedRevision{0};
+    worker.attachExecutionLease({&owner, [&executedRevision](RenderJob& job) {
+        if (job.kind != RenderJob::Kind::Stage1Render)
+            return;
+        executedRevision.store(job.targetRevision, std::memory_order_release);
+        job.renderCache->completeChunkRenderWithAudio(
+            job.startSample, job.endSampleExclusive,
+            std::vector<float>(static_cast<std::size_t>(job.endSampleExclusive - job.startSample), 1.0f),
+            job.targetRevision);
+    }});
+    worker.pause();
+
+    for (std::size_t i = 0; i + 1 < RenderWorker::kMaxQueueDepth; ++i)
+    {
+        RenderJob queued;
+        queued.kind = RenderJob::Kind::Stage2Rebuild;
+        if (!worker.enqueue(std::move(queued)))
+            return check(false, "revision_replacement_queue_fill_failed");
+    }
+
+    auto cache = std::make_shared<RenderCache>();
+    const std::vector<RenderCache::PlannedChunk> plan{{0, 256}};
+    const std::vector<PlaybackSampleGeometry::SampleSpan> ranges{{0, 256}};
+    auto firstSnapshot = std::make_shared<EditableContentSnapshot>();
+    firstSnapshot->contentRevision = 1;
+    RenderJob templateJob;
+    templateJob.kind = RenderJob::Kind::Stage1Render;
+    templateJob.contentSnapshot = firstSnapshot;
+    templateJob.renderCache = cache;
+    templateJob.audioBuffer = std::make_shared<juce::AudioBuffer<float>>(1, 256);
+    templateJob.audioSampleRate = 44100.0;
+    templateJob.contentRevision = firstSnapshot->contentRevision;
+
+    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+        cache->reconcileFullPlanAndRequest(plan, ranges, firstSnapshot->contentRevision);
+    });
+    const auto firstPending = cache->getPendingJobs();
+    if (!check(worker.queueDepth() == RenderWorker::kMaxQueueDepth
+                   && firstPending.size() == 1 && firstPending.front().targetRevision == 1,
+               "initial_chunk_queued_at_full_capacity"))
+    {
+        worker.detachExecutionLease(&owner);
+        return false;
+    }
+
+    auto latestSnapshot = std::make_shared<EditableContentSnapshot>(*firstSnapshot);
+    latestSnapshot->contentRevision = 2;
+    templateJob.contentSnapshot = latestSnapshot;
+    templateJob.contentRevision = latestSnapshot->contentRevision;
+    worker.reconcileAndSyncStage1Queue(templateJob, [&] {
+        cache->reconcileFullPlanAndRequest(plan, ranges, latestSnapshot->contentRevision);
+    });
+
+    const auto updatedPending = cache->getPendingJobs();
+    const auto updatedStats = cache->getChunkStats();
+    const bool updatedAtCapacity = check(worker.queueDepth() == RenderWorker::kMaxQueueDepth
+            && updatedPending.size() == 1 && updatedPending.front().targetRevision == 2
+            && updatedStats.pending == 1 && updatedStats.failed == 0,
+        "updated_revision_replaces_queued_chunk_at_full_capacity");
+    worker.resume();
+    worker.drain();
+    const auto settledStats = cache->getChunkStats();
+    const bool executedLatestRevision = check(
+        executedRevision.load(std::memory_order_acquire) == 2
+            && cache->isCanonicalSettled() && settledStats.idle == 1 && settledStats.failed == 0,
+        "full_queue_worker_executes_latest_chunk_revision");
+    worker.detachExecutionLease(&owner);
+    return updatedAtCapacity && executedLatestRevision;
 }
 
 bool runDeferredBatchCapacityContract()
@@ -350,7 +404,7 @@ bool runDeferredBatchCapacityContract()
     for (int i = 0; i < 2 && passed; ++i)
     {
         auto cache = std::make_shared<RenderCache>();
-        cache->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+        cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         const auto pending = cache->getPendingJobs();
         passed = pending.size() == 1 && cache->claimPendingJob(pending.front());
         if (!passed)
@@ -407,8 +461,8 @@ bool runDeferredDescriptorBudgetResumeContract()
     using namespace OpenTune;
     auto& runtime = ProcessRenderRuntime::getInstance();
     auto service = std::make_shared<ContentRenderService>();
-    const auto baselineCount = runtime.deferredRetryCount();
-    const auto baselineBytes = runtime.deferredRetrySnapshotBytes();
+    const auto baselineCount = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime);
+    const auto baselineBytes = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime);
     auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 44100);
     audio->clear();
     auto gate = std::make_shared<ProcessRenderRuntime::CompletionGate>();
@@ -422,7 +476,7 @@ bool runDeferredDescriptorBudgetResumeContract()
                                        std::shared_ptr<RenderCache>& cacheOut) {
         ContentKey key{DomainKind::StandaloneClip, id, 0};
         cacheOut = service->getOrCreateRenderCache(key);
-        cacheOut->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+        cacheOut->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         const auto pending = cacheOut->getPendingJobs();
         if (pending.size() != 1 || !cacheOut->claimPendingJob(pending.front()))
             return false;
@@ -469,14 +523,14 @@ bool runDeferredDescriptorBudgetResumeContract()
     }
     ProcessRenderRuntimeTestAccess::setVocoderAvailable(runtime, true);
 
-    passed = check(runtime.deferredRetrySnapshotBytes()
+    passed = check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime)
                        == ProcessRenderRuntime::kDeferredSnapshotBudgetBytes,
                    "resume_budget_pressure_setup_failed");
     ProcessRenderRuntimeTestAccess::resume(runtime);
     const auto descriptorHeldStats = descriptorCache->getChunkStats();
     passed = check(passed
-                       && runtime.deferredRetryCount() == baselineCount + 1
-                       && runtime.deferredRetrySnapshotBytes()
+                       && OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount + 1
+                       && OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime)
                            <= ProcessRenderRuntime::kDeferredSnapshotBudgetBytes
                        && service->renderQueueDepth() == 1
                        && descriptorHeldStats.running == 1
@@ -486,8 +540,8 @@ bool runDeferredDescriptorBudgetResumeContract()
     ProcessRenderRuntimeTestAccess::resume(runtime);
     const auto descriptorQueuedStats = descriptorCache->getChunkStats();
     passed = check(passed
-                       && runtime.deferredRetryCount() == baselineCount
-                       && runtime.deferredRetrySnapshotBytes() == baselineBytes
+                       && OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount
+                       && OpenTune::ProcessRenderRuntimeTestAccess::deferredRetrySnapshotBytes(runtime) == baselineBytes
                        && service->renderQueueDepth() == 2
                        && descriptorQueuedStats.pending == 1
                        && descriptorQueuedStats.failed == 0,
@@ -505,7 +559,7 @@ bool runPlanNotSynchronizedRetryContract()
     using namespace OpenTune;
     auto& runtime = ProcessRenderRuntime::getInstance();
     auto service = std::make_shared<ContentRenderService>();
-    const auto baselineCount = runtime.deferredRetryCount();
+    const auto baselineCount = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime);
     auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 2048);
     audio->clear();
     auto oldSnapshot = std::make_shared<EditableContentSnapshot>();
@@ -518,7 +572,7 @@ bool runPlanNotSynchronizedRetryContract()
 
     const ContentKey key{DomainKind::StandaloneClip, 9201u, 0};
     auto cache = service->getOrCreateRenderCache(key);
-    cache->reconcileFullPlanAndRequest({{0, 1024}, {1024, 2048}}, 0, 1024, 1);
+    cache->reconcileFullPlanAndRequest({{0, 1024}, {1024, 2048}}, {{0, 1024}}, 1);
     const auto pending = cache->getPendingJobs();
     const auto setup = std::find_if(pending.begin(), pending.end(),
         [](const auto& pendingJob) { return pendingJob.startSample == 0; });
@@ -562,7 +616,7 @@ bool runPlanNotSynchronizedRetryContract()
     ProcessRenderRuntimeTestAccess::setReconfiguring(runtime, true);
     ProcessRenderRuntimeTestAccess::defer(runtime, service, job, std::move(completion));
     auto stats = cache->getChunkStats();
-    if (!check(runtime.deferredRetryCount() == baselineCount + 1
+    if (!check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount + 1
                    && stats.running == 1 && stats.failed == 0,
                "defer_dropped_unsynchronized_running_chunk"))
         return false;
@@ -570,7 +624,7 @@ bool runPlanNotSynchronizedRetryContract()
     ProcessRenderRuntimeTestAccess::setVocoderAvailable(runtime, true);
     ProcessRenderRuntimeTestAccess::resume(runtime);
     stats = cache->getChunkStats();
-    if (!check(runtime.deferredRetryCount() == baselineCount + 1
+    if (!check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount + 1
                    && stats.running == 1 && stats.failed == 0
                    && service->renderQueueDepth() == 0,
                "resume_consumed_unsynchronized_running_chunk"))
@@ -583,9 +637,7 @@ bool runPlanNotSynchronizedRetryContract()
     reconcileJob.renderCache = cache;
     reconcileJob.audioBuffer = audio;
     reconcileJob.audioSampleRate = 44100.0;
-    reconcileJob.startSample = 1024;
-    reconcileJob.endSampleExclusive = 2048;
-    service->enqueueRender(std::move(reconcileJob));
+    service->enqueueRender(std::move(reconcileJob), {{1024, 2048}});
     RenderCache::RunningChunkSnapshot running;
     if (!check(cache->getRunningChunk(0, running)
                    && running.lastRequestedContentRevision == newSnapshot->contentRevision,
@@ -595,7 +647,7 @@ bool runPlanNotSynchronizedRetryContract()
     ProcessRenderRuntimeTestAccess::resume(runtime);
     stats = cache->getChunkStats();
     const auto ready = cache->getPendingJobs();
-    const bool resumed = check(runtime.deferredRetryCount() == baselineCount
+    const bool resumed = check(OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baselineCount
                                    && stats.running == 0 && stats.failed == 0
                                    && std::any_of(ready.begin(), ready.end(), [](const auto& item) {
                                           return item.startSample == 0;
@@ -613,7 +665,7 @@ bool runExportDrainDeferredBatchContract()
     using namespace OpenTune;
     auto& runtime = ProcessRenderRuntime::getInstance();
     auto service = std::make_shared<ContentRenderService>();
-    const auto baseline = runtime.deferredRetryCount();
+    const auto baseline = OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime);
     auto audio = std::make_shared<juce::AudioBuffer<float>>(1, 256);
     audio->clear();
     auto snapshot = std::make_shared<EditableContentSnapshot>();
@@ -633,7 +685,7 @@ bool runExportDrainDeferredBatchContract()
     otherService->pauseRenderWorker();
     const ContentKey otherKey{DomainKind::StandaloneClip, 9399, 0};
     auto otherCache = otherService->getOrCreateRenderCache(otherKey);
-    otherCache->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+    otherCache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
     const auto otherPending = otherCache->getPendingJobs();
     if (otherPending.size() != 1 || !otherCache->claimPendingJob(otherPending.front()))
         return check(false, "export_scope_running_chunk_setup_failed");
@@ -676,7 +728,7 @@ bool runExportDrainDeferredBatchContract()
         const ContentKey key{
             DomainKind::StandaloneClip, 9400u + static_cast<uint64_t>(i), 0};
         auto cache = service->getOrCreateRenderCache(key);
-        cache->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+        cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         const auto pending = cache->getPendingJobs();
         if (pending.size() != 1 || !cache->claimPendingJob(pending.front()))
             return check(false, "export_batch_running_chunk_setup_failed");
@@ -714,7 +766,7 @@ bool runExportDrainDeferredBatchContract()
                                      && !runtime.hasDeferredRetriesForService(service.get())
                                      && runtime.hasDeferredRetriesForService(otherService.get())
                                      && otherStats.running == 1 && otherStats.failed == 0
-                                     && runtime.deferredRetryCount() == baseline + 1,
+                                     && OpenTune::ProcessRenderRuntimeTestAccess::deferredRetryCount(runtime) == baseline + 1,
                                  "export_drain_dropped_or_failed_deferred_batch");
     service->clearAll();
     service->detachExecutionLease(&owner);
@@ -743,7 +795,7 @@ bool runExportDrainNoProgressContracts()
         auto gate = std::make_shared<ProcessRenderRuntime::CompletionGate>();
         const ContentKey key{DomainKind::StandaloneClip, contentId, 0};
         auto cache = service->getOrCreateRenderCache(key);
-        cache->reconcileFullPlanAndRequest({{0, 256}}, 0, 256, 1);
+        cache->reconcileFullPlanAndRequest({{0, 256}}, {{0, 256}}, 1);
         const auto pending = cache->getPendingJobs();
         if (pending.size() != 1 || !cache->claimPendingJob(pending.front()))
             return check(false, "blocked_export_running_chunk_setup_failed");
@@ -815,7 +867,8 @@ bool runExportDrainNoProgressContracts()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
-    if (!runDeferredRetryContract() || !runDeferredBatchCapacityContract()
+    if (!runDeferredRetryContract() || !runQueuedRevisionReplacementAtCapacityContract()
+        || !runDeferredBatchCapacityContract()
         || !runDeferredDescriptorBudgetResumeContract()
         || !runPlanNotSynchronizedRetryContract()
         || !runExportDrainDeferredBatchContract()

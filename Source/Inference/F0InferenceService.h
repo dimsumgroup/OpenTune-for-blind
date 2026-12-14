@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,20 +10,39 @@
 #include <atomic>
 #include "IF0Extractor.h"
 #include "../Utils/Error.h"
+#include "../Utils/AccelerationDetector.h"
 
 namespace Ort { struct Env; }
 
 namespace OpenTune {
 
-/**
- * F0 run owner identity for termination. One F0ExtractionService owns exactly one
- * state for its whole lifetime; shared_ptr ownership removes raw-pointer identity
- * (address reuse can never alias a live owner). closed is set under the service's
- * runMutex_ by terminateActiveRun and checked at lease admission under the same
- * lock, so a closed owner can never start a new Run.
- */
+// Processor services own one state. Each ARA origin owns its own state;
+// closing it also rejects a late admission after cold initialization.
 struct F0RunOwnerState {
     std::atomic<bool> closed{false};
+};
+
+struct F0ModelVersion
+{
+    juce::File file;
+    int64_t bytes{0};
+    juce::Time writeTime;
+
+    bool operator==(const F0ModelVersion& rhs) const noexcept
+    {
+        return file == rhs.file && bytes == rhs.bytes && writeTime == rhs.writeTime;
+    }
+};
+
+struct F0ExtractionConfigSnapshot
+{
+    F0ModelType modelType{F0ModelType::FCPE};
+    std::string modelDirectory;
+    float confidence{0.006f};
+    float f0Min{32.7f};
+    float f0Max{1975.5f};
+    AccelerationDetector::BackendSelection backend;
+    uint64_t selectionRevision{0};
 };
 
 /**
@@ -31,7 +51,7 @@ struct F0RunOwnerState {
  * Responsibilities:
  * - Configure F0 extraction: store model directory, selected model type, and
  *   extraction parameters (confidence, f0Min, f0Max) without loading an ONNX
- *   session. isInitialized() reflects "service configured", not "session loaded".
+ *   session.
  * - On-demand session lifecycle: each extractF0() call creates a local
  *   Ort::Session via ModelFactory, runs inference, and destroys the session
  *   before returning. No session persists across calls.
@@ -83,6 +103,18 @@ public:
         std::function<void(float)> progressCallback = nullptr,
         std::function<void(const std::vector<float>&, int)> partialCallback = nullptr);
 
+    F0ExtractionConfigSnapshot snapshotExtractionConfig() const;
+    Result<std::vector<float>> extractF0ForAnalysis(
+        const float* audio,
+        size_t length,
+        int sampleRate,
+        std::shared_ptr<F0RunOwnerState> ownerState,
+        const F0ExtractionConfigSnapshot& config,
+        const F0ModelVersion& model,
+        int& actualHopSize,
+        int& actualSampleRate,
+        std::string& actualBackend);
+
     /**
      * Permanently close the given owner: set state->closed, flag all pending
      * (waiting) leases sharing that state as cancelled, and terminate the
@@ -104,33 +136,10 @@ public:
     bool setF0Model(F0ModelType type, std::string* errorMessage = nullptr);
 
     /**
-     * Get current F0 model type
-     */
-    F0ModelType getCurrentF0Model() const;
-
-    /**
-     * Get available F0 models in model directory
-     */
-    std::vector<F0ModelInfo> getAvailableF0Models() const;
-
-    /**
-     * Configure F0 extraction parameters
-     */
-    void setConfidenceThreshold(float threshold);
-    void setF0Min(float minFreq);
-    void setF0Max(float maxFreq);
-
-    float getConfidenceThreshold() const;
-    float getF0Min() const;
-    float getF0Max() const;
-
-    /**
      * Get F0 extraction parameters
      */
     int getF0HopSize() const;
     int getF0SampleRate() const;
-
-    bool isInitialized() const;
 
 private:
     class Impl;

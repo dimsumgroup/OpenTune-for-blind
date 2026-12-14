@@ -1,11 +1,16 @@
-﻿; OpenTune Installer for Windows
+; OpenTune Installer for Windows
 ; Inno Setup 6 Script
 ; Build: ISCC.exe OpenTune_Installer.iss
 
 #define MyAppName "OpenTune"
 #define MyAppShortName "OpenTune"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.8.2"
+  #define MyAppVersion "1.8.3"
+#endif
+; 数值核心版本：VERSION 资源、VersionInfoVersion 与装机校验基准必须纯数字，
+; 与 CMake project() 的 VERSION 一致。
+#ifndef MyAppNumericVersion
+  #define MyAppNumericVersion "1.8.3"
 #endif
 #define MyAppPublisher "DAYA"
 #define MyAppURL "https://github.com/YuFeng926/OpenTune"
@@ -26,7 +31,7 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 AppCopyright=Copyright (C) DAYA and contributors
-VersionInfoVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppNumericVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Installer
 DefaultDirName={commonpf}\{#MyAppName}
@@ -133,7 +138,8 @@ Source: "{#VST3BuildDir}\VST3\OpenTune.vst3\*"; DestDir: "{code:GetVST3Dir}\Open
 Source: "{#VST3BuildDir}\VST3\OpenTune.vst3\*"; DestDir: "{commoncf}\ARA\OpenTune.vst3"; Components: vst3plugin; Excludes: "Contents\x86_64-win\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Microsoft Visual C++ v14 x64 Redistributable prerequisite.
-; Official source: https://aka.ms/vc14/vc_redist.x64.exe
+; Source: Microsoft CDN, vc_redist.x64.exe 14.52.37029.0, downloaded by the release workflow
+; from https://download.visualstudio.microsoft.com/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/
 ; Extracted and executed by PrepareToInstall before OpenTune files are installed.
 Source: "redist\VC_redist.x64.exe"; Flags: dontcopy
 
@@ -255,12 +261,12 @@ begin
       FailureDetails := FailureDetails + #13#10 + 'Cannot read version: ' + FilePath;
       Log('Standalone install validation: cannot read version from ' + FilePath);
     end
-    else if not VersionMatchesExpected(InstalledVersion, '{#MyAppVersion}') then
+    else if not VersionMatchesExpected(InstalledVersion, '{#MyAppNumericVersion}') then
     begin
       Result := False;
       FailureDetails := FailureDetails + #13#10 +
-        'Version mismatch: expected {#MyAppVersion}, found ' + InstalledVersion;
-      Log('Standalone install validation: expected version {#MyAppVersion}, found ' + InstalledVersion);
+        'Version mismatch: expected {#MyAppNumericVersion}, found ' + InstalledVersion;
+      Log('Standalone install validation: expected version {#MyAppNumericVersion}, found ' + InstalledVersion);
     end
     else
       Log('Standalone install validation: OpenTune.exe version ' + InstalledVersion);

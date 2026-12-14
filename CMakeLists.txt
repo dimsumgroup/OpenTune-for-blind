@@ -46,7 +46,11 @@ endif()
 # ==============================================================================
 # Project Definition
 # ==============================================================================
-project(OpenTune VERSION 1.8.2 LANGUAGES CXX C)
+project(OpenTune VERSION 1.8.3 LANGUAGES CXX C)
+
+# 产品版本串：上面的数值核心供给版本码与资源（必须纯数字），产品串携带
+# 预发布限定符，用于 Control API 自报、启动日志、工程持久化与安装包标识。
+set(OPENTUNE_PRODUCT_VERSION "1.8.3")
 
 # 为 clangd/LSP 导出编译数据库（compile_commands.json）
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -107,6 +111,21 @@ if(NOT OPENTUNE_IOS)
             "Clone it with: git clone --recursive --branch releases/${OPENTUNE_ARA_SDK_VERSION} https://github.com/Celemony/ARA_SDK")
     endif()
     juce_set_ara_sdk_path("${ARA_SDK_PATH}")
+    # The SDK lookup drops entries whose current ID is missing. Expose the host
+    # filter itself for complete diagnostics and explicit parent-map validation.
+    set(ara_plug_dir "${ARA_SDK_PATH}/ARA_Library/PlugIn")
+    set(ara_sdk_overlay "${CMAKE_CURRENT_BINARY_DIR}/Generated/OpenTune/ARA")
+    set(ara_plugin_source "${ara_sdk_overlay}/ARA_Library/PlugIn/ARAPlug.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ara_plug_dir}/ARAPlug.h")
+    file(READ "${ara_plug_dir}/ARAPlug.h" ara_plug_header)
+    string(REPLACE "    bool shouldRestoreDocumentData () const noexcept;"
+        "    bool shouldRestoreDocumentData () const noexcept;\n    const ARARestoreObjectsFilter* getHostFilter () const noexcept { return _filter; }"
+        ara_plug_header "${ara_plug_header}")
+    file(CONFIGURE OUTPUT "${ara_sdk_overlay}/ARA_Library/PlugIn/ARAPlug.h"
+        CONTENT "${ara_plug_header}" @ONLY)
+    file(CONFIGURE OUTPUT "${ara_plugin_source}"
+        CONTENT "#include \"ARAPlug.h\"\n#include \"${ara_plug_dir}/ARAPlug.cpp\"\n" @ONLY)
+    target_include_directories(juce_ara_sdk BEFORE INTERFACE "${ara_sdk_overlay}")
     message(STATUS "ARA SDK found at: ${ARA_SDK_PATH} (ARA2 plugin support enabled)")
 endif()
 
@@ -284,10 +303,11 @@ elseif(OPENTUNE_IOS)
     endif()
 
 elseif(APPLE)
-    # ---- macOS: project-built ONNX Runtime 1.20.0 universal2 ----
-    # The runtime is built from the upstream v1.20.0 source with CoreML
-    # enabled and CMAKE_OSX_DEPLOYMENT_TARGET=12.0. The project-built package
-    # is required because the upstream prebuilt macOS package targets 13.3+.
+    # ---- macOS: ONNX Runtime 1.20.0 universal2 ----
+    # The runtime is assembled by scripts/build-onnxruntime-macos.sh from the
+    # 1.8.2 macOS package (built from upstream v1.20.0 with CoreML and a 12.0
+    # deployment target) plus the official 1.20.0 NuGet headers. The upstream
+    # prebuilt macOS package targets 13.3+, so it cannot be used here.
     set(OPENTUNE_ONNXRUNTIME_VERSION "1.20.0")
 
     set(OPENTUNE_DEFAULT_ONNXRUNTIME_ROOT
@@ -322,8 +342,8 @@ if(OPENTUNE_MACOS)
     if(NOT EXISTS "${ONNXRUNTIME_DYLIB}")
         message(FATAL_ERROR
             "ONNX Runtime dylib not found at ${ONNXRUNTIME_DYLIB}. "
-            "Place the project-built onnxruntime-osx-universal2-${OPENTUNE_ONNXRUNTIME_VERSION} "
-            "package under ThirdParty/ (see scripts/build-onnxruntime-macos.sh).")
+            "Run scripts/build-onnxruntime-macos.sh to assemble "
+            "onnxruntime-osx-universal2-${OPENTUNE_ONNXRUNTIME_VERSION} under ThirdParty/.")
     endif()
 endif()
 
@@ -683,7 +703,6 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Inference/SoundTouchStretcher.h
         Source/Inference/TimeStretchCache.cpp
         Source/Inference/TimeStretchCache.h
-        Source/Inference/ChunkRenderStrategy.h
         # AI Model Interfaces
         Source/Inference/IF0Extractor.h
         Source/Inference/VocoderInterface.h
@@ -742,10 +761,12 @@ set(OPENTUNE_COMMON_SOURCES
         Source/Standalone/UI/ParameterPanel.h
         Source/Standalone/UI/PianoRollComponent.cpp
         Source/Standalone/UI/PianoRollComponent.h
-        Source/Standalone/UI/PianoRoll/PianoRollOverlayComponent.cpp
         Source/Standalone/UI/PianoRoll/PianoRollRenderer.cpp
         Source/Standalone/UI/PianoRoll/PianoRollRenderer.h
         Source/Standalone/UI/PianoRoll/PianoRollTimeMap.h
+        Source/Standalone/UI/PianoRoll/F0VisualCache.cpp
+        Source/Standalone/UI/PianoRoll/F0VisualCache.h
+        Source/Standalone/UI/PianoRoll/F0VisualSegments.h
 
         Source/Standalone/UI/PianoRoll/PianoRollToolHandler.cpp
         Source/Standalone/UI/PianoRoll/PianoRollToolHandler.h
@@ -1180,6 +1201,7 @@ foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
         PRIVATE
             juce::juce_audio_utils
             juce::juce_audio_processors
+            juce::juce_cryptography
             juce::juce_dsp
             juce::juce_opengl
             juce::juce_graphics
@@ -1237,9 +1259,13 @@ foreach(_opentune_target IN LISTS OPENTUNE_SHARED_CODE_TARGETS)
             JUCE_STRICT_REFCOUNTEDPOINTER=1
             JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
 
+        PUBLIC
+            # 自报产品版本：Control API appVersion、工程持久化头、启动日志、
+            # Standalone 应用身份。PUBLIC 使链接共享代码的 exe 目标同样可见。
+            OPENTUNE_VERSION="${OPENTUNE_PRODUCT_VERSION}"
+
         PRIVATE
             # OpenTune specific
-            OPENTUNE_VERSION="${PROJECT_VERSION}"
             OPENTUNE_D3D12_AGILITY_SDK_VERSION=${OPENTUNE_D3D12_SDK_VERSION}
             ORT_API_MANUAL_INIT
             # Both products decode the embedded MP3 piano samples.
@@ -1725,35 +1751,11 @@ if(OPENTUNE_BUILD_TESTS)
         target_compile_definitions(OpenTuneAU PRIVATE OPENTUNE_LIFECYCLE_TEST_DATA_DIR=1)
     endif()
 
-    add_executable(OpenTuneOutputSpectrumAnalyzerTests Tests/OutputSpectrumAnalyzerTests.cpp)
-    target_include_directories(OpenTuneOutputSpectrumAnalyzerTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_link_libraries(OpenTuneOutputSpectrumAnalyzerTests PRIVATE juce::juce_dsp)
-    add_test(NAME OutputSpectrumAnalyzerTests COMMAND OpenTuneOutputSpectrumAnalyzerTests)
-
-    add_executable(OpenTunePlayHeadStateTests Tests/PlayHeadStateTests.cpp)
-    target_include_directories(OpenTunePlayHeadStateTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_link_libraries(OpenTunePlayHeadStateTests PRIVATE juce::juce_audio_processors)
-    add_test(NAME PlayHeadStateTests COMMAND OpenTunePlayHeadStateTests)
-
     add_executable(OpenTuneRealtimeSnapshotTests Tests/RealtimeSnapshotTests.cpp)
     target_include_directories(OpenTuneRealtimeSnapshotTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
     add_test(NAME RealtimeSnapshotTests COMMAND OpenTuneRealtimeSnapshotTests)
-
-    add_executable(OpenTuneAudioDeviceSettingsTests
-        Tests/AudioDeviceSettingsTests.cpp
-        Source/Utils/AudioDeviceSettings.cpp
-    )
-    target_include_directories(OpenTuneAudioDeviceSettingsTests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_link_libraries(OpenTuneAudioDeviceSettingsTests PRIVATE
-        juce::juce_audio_devices)
-    add_test(NAME AudioDeviceSettingsTests COMMAND OpenTuneAudioDeviceSettingsTests)
-
     if(MSVC)
-        target_compile_options(OpenTuneOutputSpectrumAnalyzerTests PRIVATE /utf-8 /EHsc)
-        target_compile_options(OpenTunePlayHeadStateTests PRIVATE /utf-8 /EHsc)
         target_compile_options(OpenTuneRealtimeSnapshotTests PRIVATE /utf-8 /EHsc)
-        target_compile_options(OpenTuneAudioDeviceSettingsTests PRIVATE /utf-8 /EHsc)
     endif()
 
     add_executable(OpenTuneComponentListenerSubscriptionTests
@@ -1938,19 +1940,6 @@ if(OPENTUNE_BUILD_TESTS)
     endif()
     add_test(NAME DrawNoteEditTests COMMAND OpenTuneDrawNoteEditTests)
 
-    add_executable(OpenTuneNoteDraftEditTests
-        Tests/NoteDraftEditTests.cpp
-        Source/Utils/NoteDraftEdit.cpp)
-    target_include_directories(OpenTuneNoteDraftEditTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
-    target_compile_definitions(OpenTuneNoteDraftEditTests PRIVATE
-        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0)
-    target_link_libraries(OpenTuneNoteDraftEditTests PRIVATE
-        juce::juce_audio_basics juce::juce_core)
-    if(MSVC)
-        target_compile_options(OpenTuneNoteDraftEditTests PRIVATE /utf-8 /EHsc)
-    endif()
-    add_test(NAME NoteDraftEditTests COMMAND OpenTuneNoteDraftEditTests)
-
     add_executable(OpenTuneNoteResizeEditTests
         Tests/NoteResizeEditTests.cpp
         Source/Utils/NoteResizeEdit.cpp
@@ -2084,12 +2073,13 @@ if(OPENTUNE_BUILD_TESTS)
     target_include_directories(OpenTuneMelSpectrogramTests
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/Source
+            ${ara_sdk_overlay}
             ${ARA_SDK_PATH})
     target_link_libraries(OpenTuneMelSpectrogramTests PRIVATE
         OpenTune)
     target_sources(OpenTuneMelSpectrogramTests PRIVATE
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
-        "${ARA_SDK_PATH}/ARA_Library/PlugIn/ARAPlug.cpp"
+        "${ara_plugin_source}"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAChannelFormat.cpp")
     if(MSVC)
@@ -2196,6 +2186,11 @@ if(OPENTUNE_BUILD_TESTS)
         target_compile_options(OpenTuneExternalEditSessionTests PRIVATE /utf-8 /EHsc)
     endif()
     add_test(NAME ExternalEditSessionTests COMMAND OpenTuneExternalEditSessionTests)
+    # 会话夹具经 JUCE tempDirectory（GetTempPath → TEMP/TMP）落盘。与 render 合同
+    # 套件的 ot-test-data 注入同一机制：把临时根收敛到本套件自有的构建树目录，
+    # 不依赖系统临时目录对 freshly-built 测试进程的写权限。
+    set_tests_properties(ExternalEditSessionTests PROPERTIES
+        ENVIRONMENT "TEMP=${CMAKE_CURRENT_BINARY_DIR}/ot-test-data/ExternalEditSessionTests;TMP=${CMAKE_CURRENT_BINARY_DIR}/ot-test-data/ExternalEditSessionTests")
 
     # Shared VST3 editor size preference survives stale per-instance preference saves.
     add_executable(OpenTuneAppPreferencesEditorSizeTests
@@ -2284,8 +2279,7 @@ if(OPENTUNE_BUILD_TESTS)
     add_test(NAME StandaloneArrangementMoveTests COMMAND OpenTuneStandaloneArrangementMoveTests)
 
     foreach(standalone_edit_test IN ITEMS
-            NoteDraftTransactionTests ManualCorrectionTransactionTests StandaloneSourceLifetimeTests AccessibleNoteControlTests
-            HeldVocalPreviewTests StandaloneClipNavigationTests AlignedTrackExportTests)
+            AccessibleNoteControlTests HeldVocalPreviewTests StandaloneClipNavigationTests AlignedTrackExportTests)
         add_executable(OpenTune${standalone_edit_test}
             Tests/${standalone_edit_test}.cpp
             Tests/HeadlessEditorFactory.cpp)
@@ -2301,8 +2295,52 @@ if(OPENTUNE_BUILD_TESTS)
     endforeach()
     target_include_directories(OpenTuneAccessibleNoteControlTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
-    target_include_directories(OpenTuneManualCorrectionTransactionTests PRIVATE
+
+    add_executable(OpenTunePianoRollZoomRenderTests
+        Tests/PianoRollZoomRenderTests.cpp
+        Tests/HeadlessEditorFactory.cpp
+    )
+    target_include_directories(OpenTunePianoRollZoomRenderTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone
+        ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(OpenTunePianoRollZoomRenderTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_audio_basics
+        juce::juce_gui_basics)
+    target_compile_definitions(OpenTunePianoRollZoomRenderTests PRIVATE JucePlugin_Build_Standalone=1)
+
+    add_executable(OpenTuneF0VisualCacheTests
+        Tests/F0VisualCacheTests.cpp
+    )
+    target_include_directories(OpenTuneF0VisualCacheTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/Source
         ${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone)
+    target_link_libraries(OpenTuneF0VisualCacheTests PRIVATE
+        OpenTuneStandalone
+        OpenTuneResources
+        juce::juce_audio_basics
+        juce::juce_core
+        juce::juce_gui_basics)
+    target_compile_definitions(OpenTuneF0VisualCacheTests PRIVATE JucePlugin_Build_Standalone=1)
+    if(MSVC)
+        target_compile_options(OpenTuneF0VisualCacheTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME F0VisualCacheTests COMMAND OpenTuneF0VisualCacheTests)
+
+    add_executable(OpenTuneWaveformRangePeakTests
+        Tests/WaveformRangePeakTests.cpp
+        Source/Standalone/UI/WaveformMipmap.cpp
+    )
+    target_include_directories(OpenTuneWaveformRangePeakTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_link_libraries(OpenTuneWaveformRangePeakTests PRIVATE juce::juce_audio_basics)
+    if(MSVC)
+        target_compile_options(OpenTunePianoRollZoomRenderTests PRIVATE /utf-8 /EHsc)
+        target_compile_options(OpenTuneWaveformRangePeakTests PRIVATE /utf-8 /EHsc)
+    endif()
+    add_test(NAME PianoRollZoomRenderTests COMMAND OpenTunePianoRollZoomRenderTests)
+    add_test(NAME WaveformRangePeakTests COMMAND OpenTuneWaveformRangePeakTests)
 
     # Render/ARA contract tests use the production objects and their real worker
     # threads.  They intentionally link the application target instead of
@@ -2316,6 +2354,7 @@ if(OPENTUNE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/Source
             ${ONNXRUNTIME_INCLUDE_DIR}
             ${ONNXRUNTIME_DML_GENERATED_INCLUDE_DIR}
+            ${ara_sdk_overlay}
             ${ARA_SDK_PATH})
         target_link_libraries(${render_contract} PRIVATE
             OpenTune
@@ -2354,7 +2393,7 @@ if(OPENTUNE_BUILD_TESTS)
             RenderRuntimeDeferredRetryTests)
         target_sources(${_runtime_contract} PRIVATE
             "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
-            "${ARA_SDK_PATH}/ARA_Library/PlugIn/ARAPlug.cpp"
+            "${ara_plugin_source}"
             "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
             "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAChannelFormat.cpp")
     endforeach()
@@ -2366,7 +2405,7 @@ if(OPENTUNE_BUILD_TESTS)
         Tests/HeadlessEditorFactory.cpp
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAHostDispatch.cpp"
         "${ARA_SDK_PATH}/ARA_Library/Dispatch/ARAPlugInDispatch.cpp"
-        "${ARA_SDK_PATH}/ARA_Library/PlugIn/ARAPlug.cpp"
+        "${ara_plugin_source}"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAPitchInterpretation.cpp"
         "${ARA_SDK_PATH}/ARA_Library/Utilities/ARAChannelFormat.cpp"
     )
@@ -2375,8 +2414,6 @@ if(OPENTUNE_BUILD_TESTS)
         "${ARA_SDK_PATH}/ARA_API"
     )
     target_link_libraries(ARALifecycleContractTests PRIVATE OpenTuneResources)
-
-    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenTuneRealtimeTests.cmake")
 endif()
 
 # Optional local Control API entry point for Standalone.

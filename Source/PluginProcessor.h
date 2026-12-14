@@ -48,9 +48,9 @@
 #include "Utils/SourceWindow.h"
 #include "Utils/SilentGapDetector.h"
 #include "Utils/TimeCoordinate.h"
+#include "Utils/Note.h"
 #include "Utils/UndoManager.h"
 #include "Plugin/ReaperHostBridge.h"   // declarations only; the .cpp is built for the plugin
-#include "Utils/VocoderModelWeight.h"
 #include "Utils/PianoKeyAudition.h"
 #include "Utils/NoteAudition.h"
 #include "Audio/NotePitchAudition.h"
@@ -547,7 +547,6 @@ private:
     std::shared_ptr<ResamplingManager> resamplingManager_;
 
     std::unordered_set<ContentKey> pendingTimeToolSeedKeys_; // message-thread only
-    std::unordered_map<ContentKey, uint64_t> f0RequestTokens_; // message-thread only
     std::deque<OriginalF0FailureEvent> pendingF0FailureEvents_; // message-thread only
 
     // 运行时惰性解析进程级 F0 服务，消除冷启动空快照
@@ -615,17 +614,6 @@ public:
      * gate 关闭后回调直接丢弃。
      */
     bool resetInferenceBackend(bool forceCpu, ProcessingPreferenceRuntimeCallback completion = {});
-
-    /**
-     * 切换声码器模型权重（UI 线程）：向进程寿命 control worker 投递命令
-     * （严格先销毁旧 Session 再按当前配置重建）→ 立即返回。返回 true 表示
-     * control queue 已接受该命令，共享偏好命令在接受后完成持久化。
-     * 模型切换完成后由共享 backend 变更通知统一清理
-     * RenderCache/TimeStretchCache。gate 关闭后回调直接丢弃。
-     */
-    bool setVocoderModelWeight(const VocoderModelWeight& weight,
-                               ProcessingPreferenceRuntimeCallback completion = {},
-                               std::optional<bool> forceCpu = std::nullopt);
 
     bool setF0ModelType(F0ModelType type, juce::String* failureReason = nullptr);
     ProcessingPreferenceRuntimeOperations getProcessingPreferenceRuntimeOperations();
@@ -725,15 +713,14 @@ public:
 
     std::shared_ptr<ContentEditCommands> getContentCommands() const { return contentCommands_; }
 
-    // Local edits carry their precise range; full mutations rebuild all content.
+    // Local edits carry their precise ranges; full mutations rebuild all content.
     // 秒域 local-mutation helper：保持现有 ARA/非 ARA 单一 Stage1 调度；
     // 帧域入口只负责按 pitchCurve hop 换算后调用它。
     void onContentLocalMutationCompletedSeconds(ContentKey key,
-                                               double startSeconds,
-                                               double endSeconds,
+                                               const std::vector<NoteRangeSeconds>& affectedRanges,
                                                std::shared_ptr<const EditableContentSnapshot> snapshot);
     void onContentLocalMutationCompleted(ContentKey key,
-                                         ContentEditRangeFrames affectedRange);
+                                         const std::vector<ContentEditRangeFrames>& affectedRanges);
     void onContentFullMutationCompleted(ContentKey key);
     void notifyContentEditCompleted(ContentKey key);
 
@@ -969,10 +956,7 @@ public:
         const NoteGeneratorParams& params,
         const std::optional<ScaleSnapConfig>& scaleSnap);
 
-    // 仅生成音符唯一入口：ContentEditCommands 统一计划后拓扑提交。
-    // 不写 correction segments、不吸附、不请求 render。不创建 undo、不 mark dirty。
-    // 空音符（全静音）是合法结果：仍提交拓扑 patch 清除该 range 音符。
-    bool generateNotesOnlyByContentKey(ContentKey key, const NoteGeneratorParams& params);
+    void initializeLocalNoteTopology(ContentKey key, const NoteGeneratorParams& params);
 public:
 
     ReferenceAnalysisPreheatStatus preheatReferenceFeatures(ContentKey key);
@@ -1049,9 +1033,9 @@ public:
     SnapSettings getSnapSettings() const;
     void setSnapSettings(const SnapSettings& snap);
 
-    /** Valid after runtime initialization; the processor owns this object. */
-    AppPreferences& getAppPreferences() noexcept { return *appPreferences_; }
-    const AppPreferences& getAppPreferences() const noexcept { return *appPreferences_; }
+    /** Valid after runtime initialization. ARA shares the document's preferences. */
+    AppPreferences& getAppPreferences() noexcept;
+    const AppPreferences& getAppPreferences() const noexcept;
 
     UndoManager& getUndoManager() { return undoManager_; }
     PianoKeyAudition& getPianoKeyAudition() { return pianoKeyAudition_; }
@@ -1140,10 +1124,9 @@ private:
     // Hard-cut render mutation request primitive. This is the only path
     // that builds RenderJob and enqueues into ContentRenderService; every other
     // mutation entry point funnels through the two sinks above.
-    void requestRenderForLocalMutationRange(
+    void requestRenderForLocalMutationRanges(
         ContentKey key,
-        double startSeconds,
-        double endSeconds,
+        const std::vector<NoteRangeSeconds>& affectedRanges,
         std::shared_ptr<const EditableContentSnapshot> snapshot);
 
     // Owner-truth-only write helpers. These update the underlying content stores without triggering

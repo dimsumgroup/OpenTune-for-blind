@@ -43,8 +43,10 @@ int main()
               "keyboard pitch range rejects outside and empty ranges");
         check(parseKeyboardPitch("A4") == parseKeyboardPitch("69")
                   && parseKeyboardPitch("C#4") == parseKeyboardPitch("Db4")
+                  && parseKeyboardPitch("DB4") == parseKeyboardPitch("Db4")
+                  && parseKeyboardPitch("BB3") == parseKeyboardPitch("A#3")
                   && !parseKeyboardPitch("A") && !parseKeyboardPitch("A10") && !parseKeyboardPitch("0"),
-              "keyboard pitch accepts note names and MIDI with validated bounds");
+              "keyboard pitch accepts note names (including uppercase flats) and MIDI with validated bounds");
         std::vector<Note> notes(4);
         notes[0].startTime = 2.0; notes[0].endTime = 2.5;
         notes[1].startTime = 0.25; notes[1].endTime = 1.5;
@@ -205,6 +207,23 @@ int main()
                   && !planTimeGridGroupShift(beforeShift, ids, 0.0, 0.5, 2.5),
                   "blocked group shifts leave the whole group unchanged");
         }
+        // Stale or trimmed-out handle IDs in additionalSelectedIds must be pruned so the remaining handle stays editable.
+        state.timeTool.additionalSelectedIds.push_back(999999);
+        const auto remainingId = state.timeTool.selectedHandleId;
+        const auto prunedGrid = snapshot->timeGrid;
+        auto prunedHandles = prunedGrid->handles();
+        prunedHandles.erase(std::remove_if(prunedHandles.begin(), prunedHandles.end(), [&](const TimeHandle& h) {
+            return !h.isEndpoint() && h.id != remainingId;
+        }), prunedHandles.end());
+        snapshot->timeGrid = TimeGridSnapshot::makeFromHandles(std::move(prunedHandles));
+        handler.useTimeHandleControl(Action::Later, 11.0);
+        const auto& afterPruneShift = snapshot->timeGrid->handles();
+        check(state.timeTool.additionalSelectedIds.empty() && afterPruneShift.size() == 3
+                  && close(afterPruneShift[1].output_seconds, 1.02),
+              "stale group handle IDs are pruned before group shift");
+        handler.useTimeHandleControl(Action::Remove, 11.0);
+        check(snapshot->timeGrid->handles().size() == 2 && state.timeTool.selectedHandleId == 0,
+              "remaining single handle can be removed once stale group IDs are pruned");
         state.timeTool.clear();
         snapshot->timeGrid = original;
     }

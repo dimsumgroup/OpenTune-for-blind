@@ -13,12 +13,15 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <utility>
 
-#include "Utils/PianoRollVisualPreferences.h"
+#include "../../Utils/PianoRollVisualPreferences.h"
 #include "ThemeTokens.h"
-#include "../Utils/MouseTrailConfig.h"
-#include "../Utils/CursorTheme.h"
+#include "../../Utils/MouseTrailConfig.h"
+#include "../../Utils/CursorTheme.h"
 #include "../../Utils/AppPreferences.h"
+#include "../../Utils/NoteGeneratorTypes.h"
+#include "../../Content/ContentKey.h"
 
 namespace OpenTune {
 
@@ -85,6 +88,7 @@ public:
     std::function<juce::PopupMenu()> makeTrackMenu;
     std::function<juce::PopupMenu()> makeClipMenu;
     std::function<void()> onSharedPreferencesChanged;
+    std::function<std::pair<ContentKey, NoteGeneratorParams>()> noteGenerationContext;
 
     void refreshLocalizedText();  // 刷新本地化文本
     void setMouseTrailTheme(MouseTrailConfig::TrailTheme theme) { mouseTrailTheme_ = theme; }
@@ -129,6 +133,7 @@ private:
 
         EditUndo = 50,
         EditRedo,
+        EditRegenerateNotes,
 
         ShowWaveform = 100,
         PianoKeyboard,

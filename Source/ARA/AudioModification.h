@@ -4,8 +4,8 @@
 #include "../Content/ContentKey.h"
 #include "../Content/ContentState.h"
 #include "../Content/EditableContentSnapshot.h"
+#include "../Content/OriginalF0InputStamp.h"
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -22,30 +22,6 @@ enum class AudioModificationBirthState
     Failed
 };
 
-struct OriginalF0InputStamp
-{
-    juce::String sourcePersistentId;
-    uint64_t sourceSampleGeneration{0};
-    double sourceStartSeconds{0.0};
-    double sourceEndSeconds{0.0};
-    double sourceSampleRate{0.0};
-    int64_t numSamples{0};
-    int numChannels{0};
-
-    bool operator==(const OriginalF0InputStamp& rhs) const noexcept
-    {
-        return sourcePersistentId == rhs.sourcePersistentId
-            && sourceSampleGeneration == rhs.sourceSampleGeneration
-            && std::abs(sourceStartSeconds - rhs.sourceStartSeconds) < 1e-9
-            && std::abs(sourceEndSeconds - rhs.sourceEndSeconds) < 1e-9
-            && std::abs(sourceSampleRate - rhs.sourceSampleRate) < 1e-9
-            && numSamples == rhs.numSamples
-            && numChannels == rhs.numChannels;
-    }
-
-    bool operator!=(const OriginalF0InputStamp& rhs) const noexcept { return !(*this == rhs); }
-};
-
 struct AudioModification
 {
     juce::ARAAudioModification* audioModification{nullptr};
@@ -59,12 +35,16 @@ struct AudioModification
     // 内容所有权
     std::optional<ContentState> content;
     std::optional<OriginalF0InputStamp> originalF0InputStamp;
+    bool analysisContinuationPending{false};
+    bool noteTopologyInitPending{false};
 
     // 身份更新
     void updateIdentity(juce::ARAAudioModification* modification);
     bool attachSource(const AudioSource& source);
-    void resetContent() noexcept;
-    void invalidateDerivedContent() noexcept;
+    void revokeAnalysisReception() noexcept;
+    void clearOriginalAnalysis();
+    void registerNoteTopologyInitialization(bool notesPrimary) noexcept;
+    bool hasReadyOriginalF0() const;
     bool isRenderable() const noexcept;
 
     // 内容辅助
@@ -73,9 +53,6 @@ struct AudioModification
 
     // 内容生命周期
     ContentKey contentKey() const noexcept;
-
-private:
-    AraSourceShape cachedSourceShape_;  // 从 AudioSource 缓存（ARA2 委托）
 
 public:
     // 编辑入口：应用命令并推高 revision

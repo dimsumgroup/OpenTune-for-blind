@@ -218,6 +218,11 @@ juce::PopupMenu MenuBarComponent::getMenuForIndex(int topLevelMenuIndex, const j
             };
             menu.addItem(EditUndo, label(LOC(kUndo), KeyShortcutConfig::ShortcutId::Undo), canUndo);
             menu.addItem(EditRedo, label(LOC(kRedo), KeyShortcutConfig::ShortcutId::Redo), canRedo);
+            if (noteGenerationContext) {
+                const auto snapshot = processor_.getContentSnapshot(noteGenerationContext().first);
+                menu.addItem(EditRegenerateNotes, LOC(kRegenerateNotes),
+                             snapshot != nullptr && ContentEditCommands::canGenerateNotesOnly(*snapshot));
+            }
             break;
         }
         case 2:  // View
@@ -502,6 +507,12 @@ void MenuBarComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
         case EditRedo:
             listeners_.call([](Listener& l) { l.redoRequested(); });
             break;
+
+        case EditRegenerateNotes: {
+            const auto [key, params] = noteGenerationContext();
+            processor_.getContentCommands()->generateNotesOnly(key, params);
+            break;
+        }
 
         default:
         {
