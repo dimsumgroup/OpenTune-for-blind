@@ -17,12 +17,12 @@ void AudioModification::updateIdentity(juce::ARAAudioModification* modification)
 
 bool AudioModification::attachSource(const AudioSource& source)
 {
+    juce::ignoreUnused(source);
     if (content.has_value())
     {
         if (content->sourceWindow.sourcePersistentId != source.getIdentity().persistentId)
             return false;
 
-        cachedSourceShape_ = source.getShape();
         return true;
     }
 
@@ -45,27 +45,41 @@ bool AudioModification::attachSource(const AudioSource& source)
     state.timeGridRevision = 1;
     content.emplace(std::move(state));
     birthState = AudioModificationBirthState::WaitingForSource;
-    cachedSourceShape_ = source.getShape();
     return true;
 }
 
-void AudioModification::resetContent() noexcept
+void AudioModification::revokeAnalysisReception() noexcept
 {
     ++birthRevision;
-    content.reset();
-    originalF0InputStamp.reset();
-    birthState = AudioModificationBirthState::Empty;
+    analysisContinuationPending = false;
+    // Extracting is stored as a continuation in the archive.
+    if (content && content->analysis.originalF0State == OriginalF0State::Extracting)
+        content->analysis.setOriginalF0State(OriginalF0State::NotRequested);
 }
 
-void AudioModification::invalidateDerivedContent() noexcept
+void AudioModification::clearOriginalAnalysis()
 {
-    if (!content.has_value())
-        return;
-
-    ++birthRevision;
-    content->analysis = AnalysisState{};
+    auto& analysis = content->analysis;
+    analysis.clearOriginalAnalysis();
+    ++analysis.analysisRevision;
+    ++content->pitchRevision;
+    ++content->contentRevision;
     originalF0InputStamp.reset();
+    analysisContinuationPending = false;
     birthState = AudioModificationBirthState::WaitingForSource;
+}
+
+void AudioModification::registerNoteTopologyInitialization(bool notesPrimary) noexcept
+{
+    noteTopologyInitPending = notesPrimary && content.has_value() && !content->noteTopologyInitialized;
+}
+
+bool AudioModification::hasReadyOriginalF0() const
+{
+    return content.has_value()
+        && content->analysis.originalF0State == OriginalF0State::Ready
+        && content->analysis.pitchCurve != nullptr
+        && content->analysis.pitchCurve->hasUsableOriginalF0();
 }
 
 bool AudioModification::isRenderable() const noexcept
@@ -87,13 +101,7 @@ std::shared_ptr<const EditableContentSnapshot> AudioModification::snapshotConten
     if (!content.has_value())
         return nullptr;
 
-    auto snap = std::make_shared<EditableContentSnapshot>(makeContentSnapshot(*content));
-
-    // ARA2: 从缓存的 AudioSource shape 提供只读元数据
-    snap->sourceSampleRate = cachedSourceShape_.sourceSampleRate;
-    snap->sourceChannelCount = cachedSourceShape_.numChannels;
-    snap->sourceSampleCount = cachedSourceShape_.numSamples;
-    return snap;
+    return std::make_shared<EditableContentSnapshot>(makeContentSnapshot(*content));
 }
 
 void AudioModification::applyNotes(const std::vector<Note>& notes)
@@ -102,6 +110,7 @@ void AudioModification::applyNotes(const std::vector<Note>& notes)
     for (auto& note : content->notes)
         note.outputGainDb = content->volumeEnvelope.evalAt(note.startTime);
     content->noteTopologyInitialized = true;
+    noteTopologyInitPending = false;
     ++content->notesRevision;
     ++content->contentRevision;
 }
@@ -116,7 +125,8 @@ void AudioModification::applyVolumeEnvelope(const AutomationLane& envelope)
 
 void AudioModification::applyPitchCurve(std::shared_ptr<PitchCurve> curve)
 {
-    content->analysis.pitchCurve = std::move(curve);
+    // 发布边界转交独立对象：提交后经调用方保留句柄改写不影响 owner 内容。
+    content->analysis.pitchCurve = curve ? curve->deriveCopy() : nullptr;
     ++content->pitchRevision;
     ++content->contentRevision;
 }
@@ -153,8 +163,11 @@ bool AudioModification::applyPitchShiftState(const PitchShiftEditState& state)
     if (!content.has_value() || content->analysis.pitchCurve == nullptr)
         return false;
 
+    // 曲线不可变别名：修正段写入以新曲线对象整体提交（写时复制）。
+    auto next = content->analysis.pitchCurve->deriveCopy();
+    next->replaceCorrectionSegments(state.segments);
     content->notes = state.notes;
-    content->analysis.pitchCurve->replaceCorrectionSegments(state.segments);
+    content->analysis.pitchCurve = std::move(next);
     content->pitchShiftSettings = state.settings;
     ++content->notesRevision;
     ++content->pitchRevision;
@@ -171,7 +184,8 @@ void AudioModification::applyOriginalF0(std::shared_ptr<PitchCurve> curve)
 {
     // 一次性提交：curve + Ready 状态 + 单次 analysis/content revision。
     // 不调用 applyOriginalF0State，避免同一次提交双 bump。
-    content->analysis.pitchCurve = std::move(curve);
+    // 发布边界转交独立对象：提交后经调用方保留句柄改写不影响 owner 内容。
+    content->analysis.pitchCurve = curve ? curve->deriveCopy() : nullptr;
     content->analysis.setOriginalF0State(OriginalF0State::Ready);
     ++content->analysis.analysisRevision;
     ++content->pitchRevision;

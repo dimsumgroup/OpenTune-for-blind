@@ -195,6 +195,7 @@ constexpr const char* kExternalEditCurveCorrupt = "The returned curve file is co
 
 constexpr const char* kUndo = "Undo";
 constexpr const char* kRedo = "Redo";
+constexpr const char* kRegenerateNotes = "Regenerate Notes";
 
 constexpr const char* kShowWaveform = "Show Waveform";
 constexpr const char* kPianoKeyboard = "Piano Keyboard";
@@ -285,8 +286,6 @@ constexpr const char* kGpuFirst = "GPU First";
 constexpr const char* kCpuFirst = "CPU First";
 constexpr const char* kHybridMode = "Hybrid Mode";
 
-constexpr const char* kVocoderWeight = "Vocoder Model";
-
 constexpr const char* kSetShortcut = "Set Shortcut";
 constexpr const char* kPressNewKeyCombination = "Press the new key combination";
 constexpr const char* kCurrent = "Current";
@@ -324,6 +323,8 @@ constexpr const char* kZoomHorizontalIn = "Horizontal Zoom In";
 constexpr const char* kZoomHorizontalOut = "Horizontal Zoom Out";
 constexpr const char* kZoomVerticalIn = "Vertical Zoom In";
 constexpr const char* kZoomVerticalOut = "Vertical Zoom Out";
+constexpr const char* kHorizontalZoom = "Horizontal Zoom";
+constexpr const char* kVerticalZoom = "Vertical Zoom";
 constexpr const char* kFitSelectedNotes = "Fit Selected Notes";
 constexpr const char* kFitAllNotes = "Fit All Notes";
 
@@ -548,6 +549,7 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kExternalEditCurveCorrupt, "The returned curve file is corrupt. The external edit session stays open — fix or save the curve in the standalone editor and try again.", "返回的曲线文件已损坏。外部编辑会话保持打开，请在独立编辑器中修复或重新保存曲线后重试。", "返されたカーブファイルが破損しています。外部編集セッションは開いたままです。スタンドアロンエディターで曲線を修復または保存し直して、再試行してください。", "Файл кривой повреждён. Сессия внешнего редактирования остаётся открытой — исправьте или сохраните кривую заново в автономном редакторе и повторите попытку.", "El archivo de curva devuelto está dañado. La sesión de edición externa permanece abierta: corrija o vuelva a guardar la curva en el editor independiente e inténtelo de nuevo." },
         { Keys::kUndo, "Undo", "撤销", "元に戻す", "Отменить", "Deshacer" },
         { Keys::kRedo, "Redo", "重做", "やり直す", "Повтор", "Rehacer" },
+        { Keys::kRegenerateNotes, "Regenerate Notes", "重新生成音符", "ノートを再生成", "Создать ноты заново", "Regenerar notas" },
         
         { Keys::kShowWaveform, "Show Waveform", "显示波形", "波形を表示", "Волновая форма", "Ver forma de onda" },
         { Keys::kPianoKeyboard, "Piano Keyboard", "钢琴键盘", "ピアノキーボード", "Клавиатура пианино", "Teclado de piano" },
@@ -637,7 +639,6 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kGpuFirst, "GPU First", "GPU 优先", "GPU 優先", "GPU приоритет", "GPU primero" },
         { Keys::kCpuFirst, "CPU First", "CPU 优先", "CPU 優先", "CPU приоритет", "CPU primero" },
         { Keys::kHybridMode, "Hybrid Mode: Small corrections use DSP, large corrections use vocoder", "混合模式:小修用dsp，大修用声码器", "ハイブリッドモード：小さな修正はDSP、大きな修正はボコーダー", "Гибридный режим: небольшие коррекции через DSP, большие через вокодер", "Modo híbrido: correcciones pequeñas con DSP, grandes con vocoder" },
-        { Keys::kVocoderWeight, "Vocoder Model", "声码器模型", "ボコーダーモデル", "Модель вокодера", "Modelo de vocoder" },
 
         { Keys::kSetShortcut, "Set Shortcut", "设置快捷键", "ショートカットを設定", "Назначить сочетание", "Atajo" },
         { Keys::kPressNewKeyCombination, "Press a key, wheel, middle or side button", "按下按键、滚动滚轮或点击鼠标中键/侧键", "キー、ホイール、中央またはサイドボタンを操作してください", "Нажмите клавишу, прокрутите колесо или нажмите среднюю/боковую кнопку", "Pulse una tecla, la rueda o un botón central/lateral" },
@@ -675,6 +676,8 @@ inline juce::String get(Language lang, const char* key)
         { Keys::kZoomHorizontalOut, "Horizontal Zoom Out", "水平缩小", "水平ズームアウト", "Уменьшить по горизонтали", "Reducir horizontalmente" },
         { Keys::kZoomVerticalIn, "Vertical Zoom In", "垂直放大", "垂直ズームイン", "Увеличить по вертикали", "Ampliar verticalmente" },
         { Keys::kZoomVerticalOut, "Vertical Zoom Out", "垂直缩小", "垂直ズームアウト", "Уменьшить по вертикали", "Reducir verticalmente" },
+        { Keys::kHorizontalZoom, "Horizontal Zoom", "水平缩放", "水平ズーム", "Масштаб по горизонтали", "Zoom horizontal" },
+        { Keys::kVerticalZoom, "Vertical Zoom", "垂直缩放", "垂直ズーム", "Масштаб по вертикали", "Zoom vertical" },
         { Keys::kFitSelectedNotes, "Fit Selected Notes", "缩放至所选音符", "選択したノートに合わせる", "По выбранным нотам", "Ajustar a notas seleccionadas" },
         { Keys::kFitAllNotes, "Fit All Notes", "缩放至全部音符", "すべてのノートに合わせる", "По всем нотам", "Ajustar a todas las notas" },
         { Keys::kToolDrawNote, "Tool: Draw Note", "工具：绘制音符", "ツール：ノート描画", "Инструмент: рисование нот", "Herram: dibujar nota" },

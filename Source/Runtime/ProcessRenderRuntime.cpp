@@ -6,12 +6,10 @@
 #include "../DSP/MelSpectrogram.h"
 #include "../DSP/HybridAperiodicResidual.h"
 #include "../DSP/NoteEqProcessor.h"
-#include "../Inference/ChunkRenderStrategy.h"
 #include "../Inference/VocoderDomain.h"
 #include "../Render/RenderChunkPlanner.h"
 #include "../Utils/AccelerationDetector.h"
 #include "../Utils/AppLogger.h"
-#include "../Utils/AppPreferences.h"
 #include "../Utils/ChannelLayoutLogger.h"
 #include "../Utils/ModelPathResolver.h"
 #include "../Utils/LocalizationManager.h"
@@ -473,157 +471,159 @@ ProcessRenderRuntime& ProcessRenderRuntime::getInstance()
 
 bool ProcessRenderRuntime::postAsyncCallback(std::function<void()> callback)
 {
-    return getInstance().postAsyncDelivery(std::move(callback));
+    return postAsyncCallback([callback = std::move(callback)](bool dispatched) {
+        if (dispatched)
+            callback();
+    });
 }
 
-bool ProcessRenderRuntime::postAsyncDelivery(std::function<void()> callback)
+bool ProcessRenderRuntime::postAsyncCallback(std::function<void(bool)> settle)
 {
+    return getInstance().postAsyncDelivery(std::move(settle));
+}
+
+struct ProcessRenderRuntime::AsyncDelivery final : juce::CallbackMessage
+{
+    AsyncDelivery(ProcessRenderRuntime& owner, std::function<void(bool)> completion)
+        : runtime(owner), settle(std::move(completion)) {}
+
+    ~AsyncDelivery() override
     {
-        std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
-        if (asyncDeliveryClosed_)
-            return false;
-        // The post is counted before enqueue so drainAsyncDeliveries observes
-        // it even when the posting thread is preempted after callAsync returns.
-        ++asyncPostingCount_;
-        ++asyncOutstandingCount_;
+        // std::exchange guarantees exactly one settlement across messageCallback,
+        // destructor and a pump-shutdown release. Only registered deliveries
+        // hold an outstanding count, so the destructor releases the count
+        // together with its registry entry.
+        if (settle)
+            std::exchange(settle, {})(false);
+        std::lock_guard<std::mutex> lock(runtime.asyncDeliveryMutex_);
+        auto& deliveries = runtime.asyncDeliveries_;
+        const auto entry = std::find(deliveries.begin(), deliveries.end(), this);
+        if (entry != deliveries.end())
+        {
+            deliveries.erase(entry);
+            --runtime.asyncOutstandingCount_;
+        }
+        runtime.asyncDeliveryCv_.notify_all();
     }
 
-    const bool posted = juce::MessageManager::callAsync(
-        [this, callback = std::move(callback)]() mutable {
-            struct DeliveryCompletion
-            {
-                explicit DeliveryCompletion(ProcessRenderRuntime& runtimeToNotify) noexcept
-                    : runtime(runtimeToNotify)
-                {
-                    ++t_activeAsyncDeliveries;
-                }
+    void messageCallback() override
+    {
+        ++t_activeAsyncDeliveries;
+        const juce::ScopeGuard finish{[] { --t_activeAsyncDeliveries; }};
+        // A value-side release leaves the message queued; dispatching it after
+        // such a release is a no-op, keeping the settlement exactly once.
+        if (auto settleFn = std::exchange(settle, {}))
+            settleFn(true);
+    }
 
-                ~DeliveryCompletion()
-                {
-                    --t_activeAsyncDeliveries;
-                    std::lock_guard<std::mutex> lock(runtime.asyncDeliveryMutex_);
-                    --runtime.asyncOutstandingCount_;
-                    runtime.asyncDeliveryCv_.notify_all();
-                }
+    // Value-side release for pump shutdown. Never destroys the message; the
+    // JUCE queue keeps owning it and the destructor stays single-settled.
+    void releaseValueSide() noexcept
+    {
+        if (settle)
+            std::exchange(settle, {})(false);
+    }
 
-                ProcessRenderRuntime& runtime;
-            } completion(*this);
-            callback();
-        });
+    ProcessRenderRuntime& runtime;
+    std::function<void(bool)> settle;
+};
 
+bool ProcessRenderRuntime::postAsyncDelivery(std::function<void(bool)> settle)
+{
+    auto* delivery = new AsyncDelivery(*this, std::move(settle));
+    bool accepted = false;
+    {
+        std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
+        if (!asyncDeliveryClosed_)
+        {
+            ++asyncPostingCount_;
+            ++asyncOutstandingCount_;
+            asyncDeliveries_.push_back(delivery);
+            accepted = true;
+        }
+    }
+    if (!accepted)
+    {
+        delivery->releaseValueSide();
+        delete delivery;
+        return false;
+    }
+
+    // The JUCE queue destroys the message after dispatch or when it discards
+    // it. A failed post also destroys it synchronously, which erases the
+    // registry entry and the outstanding count in the destructor.
+    const bool posted = delivery->post();
     {
         std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
         --asyncPostingCount_;
-        if (!posted)
-            --asyncOutstandingCount_;
         asyncDeliveryCv_.notify_all();
     }
     return posted;
 }
 
+void ProcessRenderRuntime::releaseRegisteredDeliveriesLocked() noexcept
+{
+    // 停泵归第三类终态：值侧释放。settle 回调在此锁下执行；与 entriesMutex_
+    // 不构成反向锁序（无任何路径在持有 entriesMutex_ 时进入本锁）。
+    // 先弹栈再释放：outstanding 计数随登记条目移除，之后到达的析构函数在
+    // 登记表中找不到自身，不再递减，恰好单次结算。
+    while (!asyncDeliveries_.empty())
+    {
+        auto* delivery = asyncDeliveries_.back();
+        asyncDeliveries_.pop_back();
+        --asyncOutstandingCount_;
+        delivery->releaseValueSide();
+    }
+}
+
 void ProcessRenderRuntime::drainAsyncDeliveries()
 {
-    {
-        std::unique_lock<std::mutex> lock(asyncDeliveryMutex_);
-        asyncDeliveryClosed_ = true;
-        asyncDeliveryCv_.wait(lock, [this] { return asyncPostingCount_ == 0; });
-        if (asyncOutstandingCount_ == 0)
-            return;
-    }
+    std::unique_lock<std::mutex> lock(asyncDeliveryMutex_);
+    asyncDeliveryClosed_ = true;
+    asyncDeliveryCv_.wait(lock, [this] { return asyncPostingCount_ == 0; });
+    if (asyncOutstandingCount_ == 0)
+        return;
 
-    auto* manager = juce::MessageManager::getInstanceWithoutCreating();
-    if (manager == nullptr)
+    const auto* manager = juce::MessageManager::getInstanceWithoutCreating();
+    if (manager == nullptr || !manager->isThisTheMessageThread())
     {
-        // The queue is owned by the message manager; without it no accepted
-        // delivery can be dispatched later.
-        std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
-        asyncOutstandingCount_ = 0;
+        // No pump is available on this thread: release every undelivered value
+        // instead of waiting for a message thread that may never dispatch.
+        releaseRegisteredDeliveriesLocked();
         return;
     }
 
-    if (manager->isThisTheMessageThread())
+    if (t_activeAsyncDeliveries != 0)
     {
-        if (t_activeAsyncDeliveries != 0)
-        {
-            AppLogger::emergencyError(
-                "[ProcessRenderRuntime] final shutdown started inside an async delivery; hard lifecycle failure");
-            std::terminate();
-        }
-
-        const auto failUndrainable = [] {
-            AppLogger::emergencyError(
-                "[ProcessRenderRuntime] queued async deliveries cannot be dispatched before module unload; hard lifecycle failure");
-            std::terminate();
-        };
-
-        // The JUCE message queue is dispatched only by this thread, so drain it
-        // directly: the internal dispatcher runs the plugin's own message queue
-        // on Windows/Linux, and the nested run loop delivers the plugin's
-        // CoreFoundation source on Apple platforms.
-        while (true)
-        {
-            {
-                std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
-                if (asyncOutstandingCount_ == 0)
-                    return;
-            }
-            if (juce::MessageManager::getInstanceWithoutCreating() == nullptr)
-            {
-                std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
-                asyncOutstandingCount_ = 0;
-                return;
-            }
-
-           #if JUCE_MAC || JUCE_IOS
-            const auto runResult = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
-            if (runResult == kCFRunLoopRunTimedOut || runResult == kCFRunLoopRunFinished)
-                failUndrainable();
-           #elif JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
-            if (!juce::detail::dispatchNextMessageOnSystemQueue(true))
-                failUndrainable();
-           #else
-            failUndrainable();
-           #endif
-        }
+        AppLogger::emergencyError(
+            "[ProcessRenderRuntime] final shutdown started inside an async delivery; hard lifecycle failure");
+        std::terminate();
     }
 
-    // Off the message thread: the barrier is queued after every accepted
-    // delivery and admission is already closed, so reaching it proves the
-    // runtime's delivery queue is empty when shutdownAndJoin returns.
-    struct DrainBarrier
+    // On the message thread, drain JUCE's queue directly while the module is loaded.
+    while (asyncOutstandingCount_ != 0)
     {
-        std::mutex mutex;
-        std::condition_variable cv;
-        bool reached{false};
-    };
-    auto barrier = std::make_shared<DrainBarrier>();
-    const bool posted = juce::MessageManager::callAsync([barrier]() {
+        lock.unlock();
+       #if JUCE_MAC || JUCE_IOS
+        const auto runResult = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
+        const bool dispatched = runResult != kCFRunLoopRunTimedOut && runResult != kCFRunLoopRunFinished;
+       #elif JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
+        const bool dispatched = juce::detail::dispatchNextMessageOnSystemQueue(true);
+       #else
+        const bool dispatched = false;
+       #endif
+        lock.lock();
+        if (!dispatched && asyncOutstandingCount_ != 0)
         {
-            std::lock_guard<std::mutex> lock(barrier->mutex);
-            barrier->reached = true;
-        }
-        barrier->cv.notify_all();
-    });
-
-    if (!posted)
-    {
-        manager = juce::MessageManager::getInstanceWithoutCreating();
-        if (manager == nullptr)
-        {
-            std::lock_guard<std::mutex> lock(asyncDeliveryMutex_);
-            asyncOutstandingCount_ = 0;
+            // The queue can no longer dispatch before module unload: the
+            // undelivered deliveries settle on the value side (third final
+            // state) instead of failing the process.
+            AppLogger::emergencyError(
+                "[ProcessRenderRuntime] queued async deliveries cannot be dispatched before module unload; released on the value side");
+            releaseRegisteredDeliveriesLocked();
             return;
         }
-
-        // A live manager rejects messages only after stopDispatchLoop. The
-        // host event loop still dispatches the accepted deliveries.
-        std::unique_lock<std::mutex> lock(asyncDeliveryMutex_);
-        asyncDeliveryCv_.wait(lock, [this] { return asyncOutstandingCount_ == 0; });
-        return;
     }
-
-    std::unique_lock<std::mutex> barrierLock(barrier->mutex);
-    barrier->cv.wait(barrierLock, [&barrier] { return barrier->reached; });
 }
 
 void ProcessRenderRuntime::retainOwner()
@@ -681,29 +681,6 @@ void ProcessRenderRuntime::releaseOwner() noexcept
 
 ProcessRenderRuntime::ProcessRenderRuntime()
 {
-    // 启动前从持久化配置读取 vocoder 模型权重，确保首次 EnsureVocoder 使用用户
-    // 实际选择的权重（而非硬编码默认值）。
-    const auto prefs = AppPreferences().getState().shared.vocoderModelWeight;
-    const auto modelsDir = ModelPathResolver::getModelsDirectory();
-    currentVocoderModelWeight_ = prefs;
-
-    // 持久化权重可能已被新版本停止打包；只回退到项目保证提供的内置默认权重。
-    // 默认权重也缺失时保留原值，让后续 createVocoderDomain 报出真实错误。
-    const auto resolvedPath = modelPathForWeight(modelsDir, prefs);
-    if (!juce::File(resolvedPath).existsAsFile()) {
-        AppLogger::warn("[ProcessRenderRuntime] Persisted vocoder weight not found: "
-            + juce::String(prefs) + " (" + resolvedPath + ")");
-
-        if (prefs != kDefaultVocoderWeight) {
-            const auto defaultPath = modelPathForWeight(modelsDir, kDefaultVocoderWeight);
-            if (juce::File(defaultPath).existsAsFile()) {
-                AppLogger::warn("[ProcessRenderRuntime] Falling back to default weight: "
-                    + juce::String(kDefaultVocoderWeight));
-                currentVocoderModelWeight_ = kDefaultVocoderWeight;
-            }
-        }
-    }
-
 #if defined(JucePlugin_Build_AU) && JucePlugin_Build_AU
     // AU keeps the eager worker that its owner-count teardown/reopen contract
     // depends on. Standalone and VST3 start the worker on the first accepted
@@ -1002,24 +979,10 @@ void ProcessRenderRuntime::finishShutdown(uint64_t generation)
     workerExitCv_.notify_all();
 }
 
-std::string ProcessRenderRuntime::modelPathForWeight(const std::string& modelDir, const VocoderModelWeight& weight)
-{
-    // 权重标识即文件名：vocoder_weights/ 优先（用户放置的可切换权重），
-    // 未命中时回退 models/ 根目录（内置权重）。
-    const juce::File dirWeight = juce::File(modelDir)
-        .getChildFile("vocoder_weights")
-        .getChildFile(juce::String(weight));
-    if (dirWeight.existsAsFile())
-        return dirWeight.getFullPathName().toStdString();
-
-    return modelDir + "/" + weight;
-}
-
-std::unique_ptr<VocoderDomain> ProcessRenderRuntime::createVocoderDomain(
-    const VocoderModelWeight& weight, juce::String& errorMessage)
+std::unique_ptr<VocoderDomain> ProcessRenderRuntime::createVocoderDomain(juce::String& errorMessage)
 {
     // 该函数始终在 vocoderMutex_ 外执行。ORT Env 初始化、模型加载、Session
-    // 创建和失败清理都可能耗时，绝不能阻塞 UI 的 detach/isVocoderReady。
+    // 创建和失败清理都可能耗时，不能阻塞 UI 的 detach/isVocoderReady。
     const auto modelsDir = ModelPathResolver::getModelsDirectory();
     std::string f0Error;
     if (!ProcessF0Runtime::getInstance().initialize(modelsDir, &f0Error))
@@ -1038,9 +1001,11 @@ std::unique_ptr<VocoderDomain> ProcessRenderRuntime::createVocoderDomain(
     }
 
     auto domain = std::make_unique<VocoderDomain>(env);
-    const auto modelPath = modelPathForWeight(modelsDir, weight);
-    AppLogger::info("VocoderDomain: loading weight=" + juce::String(weight)
-        + " modelPath=" + modelPath);
+    const auto modelPath = juce::File(modelsDir)
+        .getChildFile("hifigan.onnx")
+        .getFullPathName()
+        .toStdString();
+    AppLogger::info("VocoderDomain: loading modelPath=" + modelPath);
     std::string domainError;
     if (!domain->initialize(modelPath, &domainError))
     {
@@ -1059,29 +1024,17 @@ ProcessRenderRuntime::ControlResult ProcessRenderRuntime::reconfigureVocoder(
     std::vector<DeferredFailureNotification>& deferredFailureNotifications)
 {
     std::unique_ptr<VocoderDomain> retiredDomain;
-    VocoderModelWeight targetWeight;
 
     {
         std::unique_lock<std::mutex> lock(vocoderMutex_);
-
-        if (command.type == ControlCommand::Type::SetVocoderWeight
-            && currentVocoderModelWeight_ == command.weight
-            && vocoderDomain_ != nullptr
-            && !command.resetInferenceBackend)
-            return ControlResult::Unchanged;
 
         if (command.type == ControlCommand::Type::EnsureVocoder
             && vocoderDomain_ != nullptr)
             return ControlResult::Unchanged;
 
-        if (command.type == ControlCommand::Type::SetVocoderWeight)
-            currentVocoderModelWeight_ = command.weight;
-
-        targetWeight = currentVocoderModelWeight_;
         vocoderReconfiguring_ = true;
         retiredDomain = std::move(vocoderDomain_); // O(1)：锁内只摘除所有权
         ++vocoderGeneration_;                      // 立即拒绝全部旧配置快照
-
     }
 
     // 唯一可能无界的路径：只阻塞进程寿命 control worker，不持任何 runtime 锁。
@@ -1091,24 +1044,19 @@ ProcessRenderRuntime::ControlResult ProcessRenderRuntime::reconfigureVocoder(
     }
     retiredDomain.reset();
 
-    if (command.type == ControlCommand::Type::ResetInferenceBackend
-        || command.resetInferenceBackend)
-    {
+    if (command.type == ControlCommand::Type::ResetInferenceBackend) {
         auto& detector = AccelerationDetector::getInstance();
         detector.resetAndDetect(command.forceCpu);
     }
 
     // 严格先销毁旧 Session，再创建新 Session；新旧显存不并存。
-    auto newDomain = createVocoderDomain(targetWeight, errorMessage);
+    auto newDomain = createVocoderDomain(errorMessage);
 
     {
         std::lock_guard<std::mutex> lock(vocoderMutex_);
-        if (currentVocoderModelWeight_ == targetWeight)
-        {
-            vocoderDomain_ = std::move(newDomain);
-            if (vocoderDomain_ != nullptr)
-                ++vocoderGeneration_; // 新 domain 获得独立代际
-        }
+        vocoderDomain_ = std::move(newDomain);
+        if (vocoderDomain_ != nullptr)
+            ++vocoderGeneration_; // 新 domain 获得独立代际
         vocoderReconfiguring_ = false;
     }
     bool domainAvailable = false;
@@ -1277,8 +1225,7 @@ void ProcessRenderRuntime::controlWorkerLoop()
             if (command.shutdownPostCompletion)
             {
                 const auto generation = command.shutdownGeneration;
-                posted = postAsyncDelivery(
-                    [this, generation]() { completeAsyncShutdown(generation); });
+                posted = postAsyncCallback([this, generation]() { completeAsyncShutdown(generation); });
             }
             {
                 std::lock_guard<std::mutex> lock(shutdownMutex_);
@@ -1336,8 +1283,7 @@ void ProcessRenderRuntime::controlWorkerLoop()
         auto completion = std::move(command.completion);
         auto completionGate = std::move(command.completionGate);
         const bool rootCompletionCanNotify = result == ControlResult::Failed
-            && (command.type == ControlCommand::Type::SetVocoderWeight
-                || command.type == ControlCommand::Type::ResetInferenceBackend)
+            && command.type == ControlCommand::Type::ResetInferenceBackend
             && static_cast<bool>(completion);
 
         // The worker owns pause/resume, the CRS strong reference release and the
@@ -1420,19 +1366,13 @@ void ProcessRenderRuntime::controlWorkerLoop()
     }
 }
 
-bool ProcessRenderRuntime::setVocoderModelWeight(const VocoderModelWeight& weight,
+bool ProcessRenderRuntime::resetInferenceBackend(bool forceCpu,
                                                  std::shared_ptr<ContentRenderService> crs,
                                                  ControlCompletion completion,
-                                                 std::shared_ptr<CompletionGate> completionGate,
-                                                 bool resetInferenceBackend,
-                                                 bool forceCpu)
+                                                 std::shared_ptr<CompletionGate> completionGate)
 {
-    // UI 线程只投递命令并立即返回；Session 销毁与重建由 control worker 串行执行。
-    // 返回 true 表示命令已在 control queue 锁内接受，false 表示拒绝。
     ControlCommand command;
-    command.type = ControlCommand::Type::SetVocoderWeight;
-    command.weight = weight;
-    command.resetInferenceBackend = resetInferenceBackend;
+    command.type = ControlCommand::Type::ResetInferenceBackend;
     command.forceCpu = forceCpu;
     command.transaction = std::make_shared<ControlTransaction>();
     command.transaction->crs = std::move(crs);
@@ -1450,21 +1390,6 @@ void ProcessRenderRuntime::resetVocoder(std::shared_ptr<ContentRenderService> cr
     command.transaction->crs = std::move(crs);
     command.completion = std::move(completion);
     postControlCommand(std::move(command));
-}
-
-bool ProcessRenderRuntime::resetInferenceBackend(bool forceCpu,
-                                                 std::shared_ptr<ContentRenderService> crs,
-                                                 ControlCompletion completion,
-                                                 std::shared_ptr<CompletionGate> completionGate)
-{
-    ControlCommand command;
-    command.type = ControlCommand::Type::ResetInferenceBackend;
-    command.forceCpu = forceCpu;
-    command.transaction = std::make_shared<ControlTransaction>();
-    command.transaction->crs = std::move(crs);
-    command.completion = std::move(completion);
-    command.completionGate = std::move(completionGate);
-    return postControlCommand(std::move(command));
 }
 
 void ProcessRenderRuntime::detachDeferredJobs(
@@ -1560,7 +1485,6 @@ bool ProcessRenderRuntime::acquireVocoderConfig(VocoderConfig& out)
         if (vocoderDomain_ != nullptr)
         {
             out.generation = vocoderGeneration_;
-            out.modelWeight = currentVocoderModelWeight_;
             out.conditioningBins = vocoderDomain_->getConditioningBins();
             out.conditioningType = vocoderDomain_->getConditioningType();
             out.fMax = vocoderDomain_->getFMax();
@@ -1584,12 +1508,6 @@ bool ProcessRenderRuntime::isVocoderReady() const noexcept
 {
     std::lock_guard<std::mutex> lock(vocoderMutex_);
     return vocoderDomain_ != nullptr;
-}
-
-VocoderModelWeight ProcessRenderRuntime::getVocoderModelWeight() const
-{
-    std::lock_guard<std::mutex> lock(vocoderMutex_);
-    return currentVocoderModelWeight_;
 }
 
 bool ProcessRenderRuntime::isVocoderReconfiguring() const noexcept
@@ -2396,36 +2314,35 @@ void ProcessRenderRuntime::processChunkRenderJob(std::shared_ptr<ContentRenderSe
         const int originalF0Size = static_cast<int>(originalF0Full.size());
         if (f0StartFrame >= 0 && f0StartFrame < originalF0Size)
         {
-            AutoTunePitchShifter autoTuneShifter(RenderCache::kSampleRate);
             const int safeNumF0Frames = std::min(numF0Frames, originalF0Size - f0StartFrame);
 
-            // Lightweight target track: explicit correction frames carry
-            // their absolute corrected F0, unedited frames stay 0 (no
-            // correction request => rate 1). The detector period remains
-            // the only source measure, so an FCPE octave error cannot be
-            // published as a transposition in unedited regions.
-            std::vector<float> autoTuneTargetF0(
-                static_cast<size_t>(safeNumF0Frames), 0.0f);
-            pitchCurve->forEachCorrectionF0Span(
-                f0StartFrame, f0StartFrame + safeNumF0Frames,
-                [&autoTuneTargetF0, f0StartFrame](
-                    int frameIndex, const float* values, int spanLength)
-                {
-                    if (values == nullptr)
-                        return;
-                    const int offset = frameIndex - f0StartFrame;
-                    for (int k = 0; k < spanLength; ++k)
-                        autoTuneTargetF0[static_cast<size_t>(offset + k)] =
-                            values[static_cast<size_t>(k)];
-                });
-
-            // 目标本身超出 ±75 音分时轻量周期重采样合同不成立：整段
-            // AutoTune 分支不执行，沿既有 fall-through 进入 vocoder。
-            const bool targetWithinLightContract =
-                !chunkNeedsVocoder(autoTuneTargetF0.data(), safeNumF0Frames,
-                                   originalF0Full, f0StartFrame);
-            if (targetWithinLightContract)
+            // 声码器掩码已涵盖轻量合同的全部判定：NoteBased 修正帧按 ±75 音分阈值
+            // 标记，手工段有声帧无条件标记，间隙与无声帧均不标记。掩码命中即整段
+            // AutoTune 分支不执行（目标轨道不再物化），沿既有 fall-through 进入
+            // vocoder。
+            if (!pitchCurve->rangeNeedsVocoder(f0StartFrame, f0StartFrame + safeNumF0Frames))
             {
+                AutoTunePitchShifter autoTuneShifter(RenderCache::kSampleRate);
+
+                // Lightweight target track: explicit correction frames carry
+                // their absolute corrected F0, unedited frames stay 0 (no
+                // correction request => rate 1). The detector period remains
+                // the only source measure, so an FCPE octave error cannot be
+                // published as a transposition in unedited regions.
+                std::vector<float> autoTuneTargetF0(
+                    static_cast<size_t>(safeNumF0Frames), 0.0f);
+                pitchCurve->forEachCorrectionF0Span(
+                    f0StartFrame, f0StartFrame + safeNumF0Frames,
+                    [&autoTuneTargetF0, f0StartFrame](
+                        int frameIndex, const float* values, int spanLength)
+                    {
+                        if (values == nullptr)
+                            return;
+                        const int offset = frameIndex - f0StartFrame;
+                        for (int k = 0; k < spanLength; ++k)
+                            autoTuneTargetF0[static_cast<size_t>(offset + k)] =
+                                values[static_cast<size_t>(k)];
+                    });
                 // Supply the source context needed by the pitch resampler:
                 // preceding waveform history for cycle transitions and future
                 // samples for aligned band-limited interpolation.

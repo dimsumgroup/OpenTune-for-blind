@@ -697,6 +697,9 @@ OpenTuneAudioProcessorEditor::OpenTuneAudioProcessorEditor(OpenTuneAudioProcesso
         if (const auto* draft = pianoRoll_.currentDraft()) return draft->canRedo();
         return processorRef_.getUndoManager().canRedo();
     };
+    menuBar_.noteGenerationContext = [this] {
+        return std::make_pair(pianoRoll_.editedContentKey(), pianoRoll_.getCurrentAutoTuneParams());
+    };
 
 #if JUCE_MAC
     // Populate the macOS system menu bar with File/Edit/View menus.
@@ -2318,6 +2321,8 @@ void OpenTuneAudioProcessorEditor::syncSharedAppPreferences()
     // and resize the overview strip for Melodyne-style integration.
     if (appliedAudioEditingScheme_ != sharedPreferences.audioEditingScheme) {
         appliedAudioEditingScheme_ = sharedPreferences.audioEditingScheme;
+        if (pianoRoll_.isOpenDyne() && pianoRoll_.editedContentKey().isValid())
+            processorRef_.initializeLocalNoteTopology(pianoRoll_.editedContentKey(), pianoRoll_.getCurrentAutoTuneParams());
         resized();
     }
 
@@ -2377,6 +2382,8 @@ void OpenTuneAudioProcessorEditor::syncActiveContentFromProcessor(int trackId,
         && getStandalonePlacementByIndex(processorRef_, trackId, placementIndex, placement);
     const ContentKey contentKey = hasPlacement ? placement.contentKey : ContentKey{};
 
+    if (pianoRoll_.isOpenDyne() && contentKey.isValid())
+        processorRef_.initializeLocalNoteTopology(contentKey, pianoRoll_.getCurrentAutoTuneParams());
     auto snap = processorRef_.getContentSnapshot(contentKey);
     const double sr = snap ? snap->audioSampleRate : 0.0;
     std::shared_ptr<const juce::AudioBuffer<float>> contentBuffer =
@@ -2478,11 +2485,9 @@ std::optional<ControlUiBridge::SelectionPlan> OpenTuneAudioProcessorEditor::plan
             static_cast<int>(key.root), scaleToUiScaleType(key.scale)};
 
         const auto snapshot = processorRef_.getContentSnapshot(placement.contentKey);
-        if (pianoRoll_.isOpenDyne() && snapshot != nullptr && !snapshot->noteTopologyInitialized
-            && snapshot->pitchCurve != nullptr && !snapshot->pitchCurve->getOriginalF0().empty()) {
-            if (auto commands = processorRef_.getContentCommands())
-                plan.generatedNotes = commands->planGenerateNotesOnly(
-                    *snapshot, pianoRoll_.getCurrentAutoTuneParams());
+        if (pianoRoll_.isOpenDyne() && snapshot != nullptr) {
+            plan.generatedNotes = ContentEditCommands::planInitialNotesOnly(
+                *snapshot, pianoRoll_.getCurrentAutoTuneParams());
             if (plan.generatedNotes)
                 plan.generatedNotesKey = placement.contentKey;
         }
@@ -3554,20 +3559,40 @@ void OpenTuneAudioProcessorEditor::showPreferencesDialog()
         false);
 }
 
+namespace {
+
+// 帮助菜单按界面语言打开随包发布的对应手册；缺少对应文件时回退到中文版。
+juce::String userGuideFileNameFor(Language language)
+{
+    switch (language)
+    {
+        case Language::English:  return "UserGuide_en.html";
+        case Language::Japanese: return "UserGuide_ja.html";
+        case Language::Russian:  return "UserGuide_ru.html";
+        case Language::Spanish:  return "UserGuide_es.html";
+        default:                 return "UserGuide.html";
+    }
+}
+
+} // namespace
+
 void OpenTuneAudioProcessorEditor::helpRequested()
 {
+    auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    auto exeDir = exeFile.getParentDirectory();
 #if JUCE_MAC
     // macOS: docs are in Contents/Resources/docs/ (executable is in Contents/MacOS/)
-    auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-    auto exeDir = exeFile.getParentDirectory();
-    auto helpFile = exeDir.getParentDirectory().getChildFile("Resources").getChildFile("docs").getChildFile("UserGuide.html");
+    const auto docsDir = exeDir.getParentDirectory().getChildFile("Resources").getChildFile("docs");
 #else
     // Windows: docs are alongside the executable
-    auto exeFile = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-    auto exeDir = exeFile.getParentDirectory();
-    auto helpFile = exeDir.getChildFile("docs").getChildFile("UserGuide.html");
+    const auto docsDir = exeDir.getChildFile("docs");
 #endif
-    
+
+    auto helpFile = docsDir.getChildFile(
+        userGuideFileNameFor(LocalizationManager::getInstance().resolveLanguage()));
+    if (!helpFile.exists())
+        helpFile = docsDir.getChildFile("UserGuide.html");
+
     if (helpFile.exists())
     {
         helpFile.startAsProcess();

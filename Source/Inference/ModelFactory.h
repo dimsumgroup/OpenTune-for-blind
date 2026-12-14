@@ -1,8 +1,8 @@
 #pragma once
 
 #include "IF0Extractor.h"
+#include "../Utils/AccelerationDetector.h"
 #include "../Utils/Error.h"
-#include "../Utils/VocoderModelWeight.h"
 #include <onnxruntime_cxx_api.h>
 #include <memory>
 #include <string>
@@ -11,12 +11,7 @@
 namespace OpenTune {
 
 class ResamplingManager;
-
-/** @brief 可用声码器权重信息（下拉框列表项）。 */
-struct VocoderWeightInfo {
-    std::string fileName;      // 权重文件名（含 .onnx），即持久化标识
-    std::string displayName;   // 显示名（去扩展名）
-};
+struct F0ModelVersion;
 
 class ModelFactory {
 public:
@@ -24,34 +19,31 @@ public:
 
     static F0ExtractorResult createF0Extractor(
         F0ModelType type,
-        const std::string& modelDir,
+        const F0ModelVersion& model,
         Ort::Env& env,
         std::shared_ptr<ResamplingManager> resampler,
-        bool forceCpu = false
-    );
+        AccelerationDetector::BackendSelection backend);
 
     static std::string getModelPath(F0ModelType type, const std::string& modelDir);
+    static F0ModelVersion resolveF0ModelVersion(F0ModelType type, const std::string& modelDir);
 
     static bool isModelAvailable(F0ModelType type, const std::string& modelDir);
 
     static std::vector<F0ModelInfo> getAvailableF0Models(const std::string& modelDir);
 
-    /** @brief 扫描可用声码器权重：内置（models/ 根目录）+ vocoder_weights/*.onnx，按文件名排序。 */
-    static std::vector<VocoderWeightInfo> getAvailableVocoderWeights(const std::string& modelDir);
-
+private:
     static Ort::SessionOptions createF0SessionOptions(
         F0ModelType type,
         bool& outGpuMode,
-        bool forceCpu = false);
+        AccelerationDetector::BackendSelection backend);
 
-private:
     static std::unique_ptr<Ort::Session> loadF0Session(
-        const std::string& modelPath,
+        const F0ModelVersion& model,
+        const juce::MemoryBlock& weights,
         Ort::Env& env,
         F0ModelType type,
         bool& outGpuMode,
-        bool forceCpu = false
-    );
+        AccelerationDetector::BackendSelection backend);
 };
 
 } // namespace OpenTune

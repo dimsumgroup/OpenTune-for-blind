@@ -2,6 +2,7 @@
 #include "ModelFactory.h"
 #include "FCPEExtractor.h"
 #include "../DSP/ResamplingManager.h"
+#include "../Utils/AccelerationDetector.h"
 #include "../Utils/AppLogger.h"
 #include <onnxruntime_cxx_api.h>
 #include <algorithm>
@@ -39,13 +40,37 @@ public:
         return true;
     }
 
+    F0ExtractionConfigSnapshot snapshotExtractionConfig() const
+    {
+        std::lock_guard<std::mutex> lock(extractorMutex_);
+        F0ExtractionConfigSnapshot config;
+        config.modelType = currentModelType_;
+        config.modelDirectory = modelDir_;
+        config.confidence = confidenceThreshold_;
+        config.f0Min = f0Min_;
+        config.f0Max = f0Max_;
+        config.backend = AccelerationDetector::getInstance().getSelection();
+        config.selectionRevision = selectionRevision_;
+        if (cpuFallbackSticky_.load(std::memory_order_acquire))
+        {
+            config.backend.backend = AccelerationDetector::AccelBackend::CPU;
+            config.backend.dmlAdapterIndex = 0;
+        }
+        return config;
+    }
+
     Result<std::vector<float>> extractF0(
         const float* audio,
         size_t length,
         int sampleRate,
         std::shared_ptr<F0RunOwnerState> ownerState,
         std::function<void(float)> progressCallback,
-        std::function<void(const std::vector<float>&, int)> partialCallback)
+        std::function<void(const std::vector<float>&, int)> partialCallback,
+        const F0ExtractionConfigSnapshot* requestedConfig = nullptr,
+        const F0ModelVersion* requestedModel = nullptr,
+        int* actualHopSize = nullptr,
+        int* actualSampleRate = nullptr,
+        std::string* actualBackend = nullptr)
     {
         // DML 合同：同一 Session 同一时刻仅允许一个线程 Run()。
         // admission gate：pendingLeases_ 排队，runCv_ 唤醒；无活跃 Run 或自身
@@ -102,29 +127,23 @@ public:
             }
         } stateGuard{runMutex_, runCv_, runInProgress_, activeLease_};
 
-        // 在获得 admission 后快照当前配置。排队期间的模型切换因此会作用于
-        // 本次实际创建的 session；配置在本调用内保持不变。
-        struct ExtractionConfig {
-            F0ModelType modelType;
-            std::string modelDir;
-            float confidence;
-            float f0Min;
-            float f0Max;
-        };
-
-        ExtractionConfig config;
+        F0ExtractionConfigSnapshot config;
         {
             std::lock_guard<std::mutex> lock(extractorMutex_);
             if (!initialized_.load(std::memory_order_acquire)) {
                 return Result<std::vector<float>>::failure(
                     ErrorCode::NotInitialized, "F0InferenceService not configured");
             }
-            config.modelType = currentModelType_;
-            config.modelDir = modelDir_;
-            config.confidence = confidenceThreshold_;
-            config.f0Min = f0Min_;
-            config.f0Max = f0Max_;
+            if (requestedConfig == nullptr) {
+                config.modelType = currentModelType_;
+                config.modelDirectory = modelDir_;
+                config.confidence = confidenceThreshold_;
+                config.f0Min = f0Min_;
+                config.f0Max = f0Max_;
+            }
         }
+        if (requestedConfig != nullptr)
+            config = *requestedConfig;
 
         Result<std::vector<float>> result = Result<std::vector<float>>::failure(
             ErrorCode::ModelInferenceFailed, "F0 extraction did not produce a result");
@@ -137,10 +156,14 @@ public:
             // 发生 DML Run 失败，本 service 生命周期内的后续提取全部走 CPU，
             // 避免每个任务重复 DML 失败。不影响全局 AccelerationDetector，
             // 也不影响 vocoder。
-            bool forceCpuForExtractor = cpuFallbackSticky_.load(std::memory_order_acquire);
+            auto backend = requestedConfig != nullptr
+                ? config.backend : AccelerationDetector::getInstance().getSelection();
+            if (requestedConfig == nullptr && cpuFallbackSticky_.load(std::memory_order_acquire))
+                backend = {};
+            const auto model = requestedModel != nullptr
+                ? *requestedModel : ModelFactory::resolveF0ModelVersion(config.modelType, config.modelDirectory);
             auto extractorResult = ModelFactory::createF0Extractor(
-                config.modelType, config.modelDir, *env_, resamplingManager_,
-                forceCpuForExtractor);
+                config.modelType, model, *env_, resamplingManager_, backend);
 
             if (!extractorResult) {
                 AppLogger::error("[F0InferenceService] Failed to create F0 extractor: "
@@ -148,10 +171,23 @@ public:
                 result = Result<std::vector<float>>::failure(extractorResult.error());
             } else {
                 auto extractor = std::move(extractorResult).value();
+                const auto updateActualBackend = [&] {
+                    if (actualBackend == nullptr)
+                        return;
+                    *actualBackend = AccelerationDetector::backendName(backend.backend);
+                    if (const auto* fcpe = dynamic_cast<const FCPEExtractor*>(extractor.get());
+                        fcpe != nullptr && !fcpe->isGpuActive())
+                        *actualBackend = "CPU";
+                };
+                updateActualBackend();
 
                 // 缓存 hop/sample rate 供 getter 在 session 释放后使用
                 const int hopSize = extractor->getHopSize();
                 const int targetSampleRate = extractor->getTargetSampleRate();
+                if (actualHopSize != nullptr)
+                    *actualHopSize = hopSize;
+                if (actualSampleRate != nullptr)
+                    *actualSampleRate = targetSampleRate;
                 {
                     std::unique_lock<std::mutex> elock(extractorMutex_);
                     f0HopSize_ = hopSize;
@@ -190,6 +226,7 @@ public:
 
                     auto f0 = extractor->extractF0(audio, length, sampleRate,
                                                     runOptions_, progressCallback, partialCallback);
+                    updateActualBackend();
                     result = Result<std::vector<float>>::success(f0);
                 } catch (const FCPEExtractor::RetryCancelled&) {
                     // CPU retry 被授权 gate 拒绝（terminate 赢得 runMutex_）：
@@ -230,8 +267,11 @@ public:
                 // 本轮提取结束时检查：若 extractor 经历了 DML Run 失败（无论
                 // CPU 重试是否成功），sticky 置位，后续提取直接走 CPU。
                 if (auto* fcpe = dynamic_cast<FCPEExtractor*>(extractor.get())) {
-                    if (fcpe->didDmlRunFail())
-                        cpuFallbackSticky_.store(true, std::memory_order_release);
+                    if (fcpe->didDmlRunFail()) {
+                        std::lock_guard<std::mutex> lock(extractorMutex_);
+                        if (!cpuFallbackSticky_.exchange(true, std::memory_order_acq_rel))
+                            ++selectionRevision_;
+                    }
                 }
             }
         }
@@ -271,52 +311,9 @@ public:
         }
 
         currentModelType_ = type;
+        ++selectionRevision_;
         AppLogger::info("[F0InferenceService] Selected model: FCPE (session will be created on next extraction)");
         return true;
-    }
-
-    F0ModelType getCurrentF0Model() const {
-        std::lock_guard<std::mutex> lock(extractorMutex_);
-        return currentModelType_;
-    }
-
-    std::vector<F0ModelInfo> getAvailableF0Models() const {
-        std::string modelDir;
-        {
-            std::lock_guard<std::mutex> lock(extractorMutex_);
-            modelDir = modelDir_;
-        }
-        return ModelFactory::getAvailableF0Models(modelDir);
-    }
-
-    void setConfidenceThreshold(float threshold) {
-        std::unique_lock<std::mutex> lock(extractorMutex_);
-        confidenceThreshold_ = threshold;
-    }
-
-    void setF0Min(float minFreq) {
-        std::unique_lock<std::mutex> lock(extractorMutex_);
-        f0Min_ = minFreq;
-    }
-
-    void setF0Max(float maxFreq) {
-        std::unique_lock<std::mutex> lock(extractorMutex_);
-        f0Max_ = maxFreq;
-    }
-
-    float getConfidenceThreshold() const {
-        std::lock_guard<std::mutex> lock(extractorMutex_);
-        return confidenceThreshold_;
-    }
-
-    float getF0Min() const {
-        std::lock_guard<std::mutex> lock(extractorMutex_);
-        return f0Min_;
-    }
-
-    float getF0Max() const {
-        std::lock_guard<std::mutex> lock(extractorMutex_);
-        return f0Max_;
     }
 
     int getF0HopSize() const {
@@ -327,11 +324,6 @@ public:
     int getF0SampleRate() const {
         std::lock_guard<std::mutex> lock(extractorMutex_);
         return f0SampleRate_;
-    }
-
-    bool isInitialized() const {
-        // 语义：service 已配置（modelDir + modelType 已设置），不是 session 常驻。
-        return initialized_.load(std::memory_order_acquire);
     }
 
 private:
@@ -352,6 +344,7 @@ private:
     std::atomic<bool> initialized_{false};
     // FCPE 默认值；session 释放后 getter 仍返回正确值。
     // set 参数后下一次 extractF0 创建的新 session 应继承。
+    uint64_t selectionRevision_{0};
     float confidenceThreshold_{0.006f};
     float f0Min_{32.7f};
     float f0Max_{1975.5f};
@@ -390,6 +383,26 @@ Result<std::vector<float>> F0InferenceService::extractF0(
                              std::move(progressCallback), std::move(partialCallback));
 }
 
+F0ExtractionConfigSnapshot F0InferenceService::snapshotExtractionConfig() const
+{
+    return pImpl_->snapshotExtractionConfig();
+}
+
+Result<std::vector<float>> F0InferenceService::extractF0ForAnalysis(
+    const float* audio,
+    size_t length,
+    int sampleRate,
+    std::shared_ptr<F0RunOwnerState> ownerState,
+    const F0ExtractionConfigSnapshot& config,
+    const F0ModelVersion& model,
+    int& actualHopSize,
+    int& actualSampleRate,
+    std::string& actualBackend)
+{
+    return pImpl_->extractF0(audio, length, sampleRate, std::move(ownerState), {}, {},
+                             &config, &model, &actualHopSize, &actualSampleRate, &actualBackend);
+}
+
 void F0InferenceService::terminateActiveRun(const std::shared_ptr<F0RunOwnerState>& ownerState) {
     pImpl_->terminateActiveRun(ownerState);
 }
@@ -398,48 +411,12 @@ bool F0InferenceService::setF0Model(F0ModelType type, std::string* errorMessage)
     return pImpl_->setF0Model(type, errorMessage);
 }
 
-F0ModelType F0InferenceService::getCurrentF0Model() const {
-    return pImpl_->getCurrentF0Model();
-}
-
-std::vector<F0ModelInfo> F0InferenceService::getAvailableF0Models() const {
-    return pImpl_->getAvailableF0Models();
-}
-
-void F0InferenceService::setConfidenceThreshold(float threshold) {
-    pImpl_->setConfidenceThreshold(threshold);
-}
-
-void F0InferenceService::setF0Min(float minFreq) {
-    pImpl_->setF0Min(minFreq);
-}
-
-void F0InferenceService::setF0Max(float maxFreq) {
-    pImpl_->setF0Max(maxFreq);
-}
-
-float F0InferenceService::getConfidenceThreshold() const {
-    return pImpl_->getConfidenceThreshold();
-}
-
-float F0InferenceService::getF0Min() const {
-    return pImpl_->getF0Min();
-}
-
-float F0InferenceService::getF0Max() const {
-    return pImpl_->getF0Max();
-}
-
 int F0InferenceService::getF0HopSize() const {
     return pImpl_->getF0HopSize();
 }
 
 int F0InferenceService::getF0SampleRate() const {
     return pImpl_->getF0SampleRate();
-}
-
-bool F0InferenceService::isInitialized() const {
-    return pImpl_->isInitialized();
 }
 
 } // namespace OpenTune
