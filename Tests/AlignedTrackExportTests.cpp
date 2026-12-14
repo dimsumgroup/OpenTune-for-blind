@@ -66,7 +66,7 @@ int main()
     std::vector<float> corrected(vocalFrames);
     for (int s = 0; s < vocalFrames; ++s)
         corrected[s] = tone(trim + s, 247);
-    vocal.renderCache->reconcileFullPlanAndRequest({{trim, trim + vocalFrames}}, trim, trim + vocalFrames, 1);
+    vocal.renderCache->reconcileFullPlanAndRequest({{trim, trim + vocalFrames}}, {{trim, trim + vocalFrames}}, 1);
     const auto jobs = vocal.renderCache->getPendingJobs();
     if (jobs.size() != 1 || !vocal.renderCache->claimPendingJob(jobs.front())
         || vocal.renderCache->completeChunkRenderWithAudio(trim, trim + vocalFrames, std::move(corrected),
