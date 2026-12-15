@@ -2,8 +2,11 @@
 """Download the model files named in BUILDING.md into the runner workspace."""
 
 import hashlib
+import os
 import pathlib
 import shutil
+import ssl
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,11 +33,19 @@ HIFIGAN_MODEL_SHA256 = "b297c0c790dbcfe6b2123d87cc20bf8718969f91ffa3170a198c8fb5
 def download(url: str, dest: pathlib.Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_suffix(dest.suffix + ".partial")
+    ssl_context = None
+    if (
+        sys.platform == "darwin"
+        and not os.environ.get("SSL_CERT_FILE")
+        and pathlib.Path("/etc/ssl/cert.pem").is_file()
+    ):
+        ssl_context = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+
     last_error = None
     for attempt in range(5):
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "OpenTune-CI"})
-            with urllib.request.urlopen(request, timeout=180) as response, partial.open("wb") as output:
+            with urllib.request.urlopen(request, timeout=180, context=ssl_context) as response, partial.open("wb") as output:
                 shutil.copyfileobj(response, output, length=1024 * 1024)
             partial.replace(dest)
             return
@@ -42,6 +53,20 @@ def download(url: str, dest: pathlib.Path) -> None:
             last_error = exc
             partial.unlink(missing_ok=True)
             time.sleep(2 * (attempt + 1))
+
+    curl = shutil.which("curl")
+    if curl:
+        try:
+            subprocess.run(
+                [curl, "-fsSL", "--retry", "3", "--retry-delay", "2", "-o", str(partial), url],
+                check=True,
+            )
+            partial.replace(dest)
+            return
+        except Exception as exc:
+            last_error = exc
+            partial.unlink(missing_ok=True)
+
     raise SystemExit(f"Download failed {url}: {last_error}")
 
 

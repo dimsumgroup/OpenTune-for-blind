@@ -1,13 +1,27 @@
 name: Build macOS VoiceOver
 
 # Unsigned (ad-hoc signed) macOS Universal2 build + C++ unit tests for the VoiceOver fork.
-# Runs on voiceover-handoff pushes or manual workflow_dispatch without Apple Developer ID secrets.
+# Defaults to Standalone-only (OpenTune.app ZIP) on voiceover-handoff pushes and publishes to
+# the voiceover-latest GitHub Release; manual workflow_dispatch can also build full VST3/AU/Standalone PKG.
 
 on:
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: "Build target mode (standalone ZIP or full installer PKG)"
+        required: false
+        type: choice
+        default: standalone
+        options:
+          - standalone
+          - all
       run_tests:
         description: "Build and run macOS C++ unit tests"
+        required: false
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish artifact to voiceover-latest GitHub Release"
         required: false
         type: boolean
         default: true
@@ -16,7 +30,7 @@ on:
       - voiceover-handoff
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: voiceover-macos-${{ github.ref }}
@@ -36,9 +50,17 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Set package label
+      - name: Set build configuration
+        env:
+          INPUT_BUILD_MODE: ${{ inputs.build_mode }}
         run: |
-          echo "OPENTUNE_BUILD_LABEL=voiceover-$(git rev-parse --short=7 HEAD)" >> "${GITHUB_ENV}"
+          BUILD_MODE="${INPUT_BUILD_MODE:-standalone}"
+          OPENTUNE_VERSION="$(sed -n 's/.*project(OpenTune VERSION \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' CMakeLists.txt)"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "BUILD_MODE=${BUILD_MODE}" >> "${GITHUB_ENV}"
+          echo "OPENTUNE_VERSION=${OPENTUNE_VERSION}" >> "${GITHUB_ENV}"
+          echo "SHORT_SHA=${SHORT_SHA}" >> "${GITHUB_ENV}"
+          echo "OPENTUNE_BUILD_LABEL=voiceover-${SHORT_SHA}" >> "${GITHUB_ENV}"
 
       - name: Install Ninja
         run: brew install ninja
@@ -62,8 +84,45 @@ jobs:
         run: |
           rm -rf ThirdParty/.onnxruntime-1.20.0-package
 
-      - name: Build and package macOS Universal2 (ad-hoc signed)
-        run: bash scripts/github_actions/package-macos.sh
+      - name: Build and package macOS Standalone Universal2 (ad-hoc signed)
+        if: env.BUILD_MODE == 'standalone'
+        run: |
+          cmake --preset macos-universal2-ara-ninja --warn-uninitialized
+          cmake --build build-macos-universal2-ninja --target OpenTuneStandalone_Standalone --parallel
+
+          APP="build-macos-universal2-ninja/OpenTuneStandalone_artefacts/Release/Standalone/OpenTune.app"
+          test -d "${APP}"
+          test -f "${APP}/Contents/Frameworks/libonnxruntime.1.20.0.dylib"
+          test -f "${APP}/Contents/Resources/models/hifigan.onnx"
+          test -f "${APP}/Contents/Resources/models/fcpe.onnx"
+
+          while IFS= read -r -d '' macho; do
+            if [[ "$(file -b "${macho}")" == *Mach-O* ]]; then
+              archs="$(lipo -archs "${macho}" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+              if [ "${archs}" != "arm64 x86_64" ]; then
+                echo "Expected Universal2 Mach-O (arm64 x86_64), got '${archs}' for ${macho}" >&2
+                exit 1
+              fi
+            fi
+          done < <(find "${APP}" -type f -print0)
+
+          codesign --force --deep --sign - "${APP}"
+          codesign --verify --deep --strict --verbose=2 "${APP}"
+
+          mkdir -p dist
+          ASSET_PATH="dist/OpenTune-${OPENTUNE_VERSION}-VoiceOver-macOS-Standalone-Universal2.zip"
+          rm -f "${ASSET_PATH}"
+          ditto -c -k --sequesterRsrc --keepParent "${APP}" "${ASSET_PATH}"
+          test -f "${ASSET_PATH}"
+          echo "RELEASE_ASSET=${ASSET_PATH}" >> "${GITHUB_ENV}"
+
+      - name: Build and package macOS Full Universal2 PKG (ad-hoc signed)
+        if: env.BUILD_MODE == 'all'
+        run: |
+          bash scripts/github_actions/package-macos.sh
+          PKG_PATH="$(ls -1 dist/*.pkg | head -n 1)"
+          test -n "${PKG_PATH}" && test -f "${PKG_PATH}"
+          echo "RELEASE_ASSET=${PKG_PATH}" >> "${GITHUB_ENV}"
 
       - name: Build and run VoiceOver C++ unit tests
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
@@ -83,7 +142,68 @@ jobs:
       - name: Upload macOS Universal2 package
         uses: actions/upload-artifact@v4
         with:
-          name: OpenTune-VoiceOver-macOS-Universal2
-          path: dist/*.pkg
+          name: OpenTune-VoiceOver-macOS-${{ env.BUILD_MODE }}-Universal2
+          path: ${{ env.RELEASE_ASSET }}
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish to GitHub Release (voiceover-latest)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES_FILE="$(mktemp)"
+          cat > "${NOTES_FILE}" << EOF
+          OpenTune V${OPENTUNE_VERSION} VoiceOver 無障礙版（macOS Universal2，支援 Apple Silicon arm64 與 Intel x86_64，需 macOS 12.0 或以上）。
+
+          - 建置版本（Commit）：\`${SHORT_SHA}\`（\`${BUILD_MODE}\`）
+          - 簽署狀態：未公證的 Ad-hoc 簽署；C++ 無障礙單元測試已於 CI 自動通過（macOS 實體機 VoiceOver 語音、焦點與聲音請在實際裝置上確認）。
+
+          ## 首次開啟說明 / First Launch (macOS Gatekeeper)
+          1. 解壓縮下載的 ZIP 檔案，將 \`OpenTune.app\` 拖移到「應用程式」（\`/Applications\`）資料夾（或直接在原位置開啟）。
+          2. 因為本版本未經 Apple Developer ID 公證，如 macOS 顯示「無法驗證開發者」或阻擋開啟，請在終端機執行：
+             \`\`\`bash
+             xattr -dr com.apple.quarantine /Applications/OpenTune.app
+             \`\`\`
+             或到「系統設定」→「隱私權與安全性」點擊「仍要打開」。
+
+          ---
+
+          Unsigned (ad-hoc signed) macOS Universal2 build (\`arm64\` + \`x86_64\`, macOS 12.0+).
+          If Gatekeeper blocks first launch after extracting \`OpenTune.app\`, run \`xattr -dr com.apple.quarantine /path/to/OpenTune.app\` or allow it in System Settings → Privacy & Security → Open Anyway.
+          EOF
+
+          ASSET_BASENAME="$(basename "${RELEASE_ASSET}")"
+          ASSET_EXT="${ASSET_BASENAME##*.}"
+
+          if gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/voiceover-latest" >/dev/null 2>&1; then
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/voiceover-latest" \
+              -X PATCH \
+              -f "sha=${GITHUB_SHA}" \
+              -F force=true
+          fi
+
+          if gh release view voiceover-latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            existing_assets="$(gh release view voiceover-latest --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+            while IFS= read -r existing_name; do
+              if [ -n "${existing_name}" ] && [ "${existing_name}" != "${ASSET_BASENAME}" ] && [[ "${existing_name}" == *."${ASSET_EXT}" ]]; then
+                gh release delete-asset voiceover-latest "${existing_name}" --repo "${GITHUB_REPOSITORY}" --yes
+              fi
+            done <<< "${existing_assets}"
+
+            gh release upload voiceover-latest "${RELEASE_ASSET}" --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit voiceover-latest \
+              --repo "${GITHUB_REPOSITORY}" \
+              --latest \
+              --title "OpenTune V${OPENTUNE_VERSION} VoiceOver (macOS)" \
+              --notes-file "${NOTES_FILE}"
+          else
+            gh release create voiceover-latest "${RELEASE_ASSET}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --latest \
+              --title "OpenTune V${OPENTUNE_VERSION} VoiceOver (macOS)" \
+              --notes-file "${NOTES_FILE}"
+          fi
+
+          rm -f "${NOTES_FILE}"
