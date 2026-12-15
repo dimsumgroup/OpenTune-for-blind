@@ -2,6 +2,7 @@ build/
 Build/
 build-vs/
 build-*/
+Build-cache/
 build-ara-overlay-vs18-clean/
 dist/
 CMakeFiles/
